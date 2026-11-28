@@ -928,11 +928,12 @@ async function bootstrapRuntime(req: Request): Promise<Response> {
   } catch {
     return errJson(400, "invalid_json");
   }
-  const { ts_authkey, basic_user, basic_pass, state, drive_files, workbook, civitai } = body ?? {};
+  const { ts_authkey, basic_user, basic_pass, state, drive_files, workbook, civitai, lora_civitai_token } = body ?? {};
   if (!await validateWorkbook(workbook)) return errJson(400, "workbook_invalid");
   if (typeof ts_authkey !== "string" || typeof basic_user !== "string" ||
       !/^[^:\s]+$/.test(basic_user) || typeof basic_pass !== "string" || !basic_pass ||
       !state || typeof state !== "object" || Array.isArray(state) ||
+      (lora_civitai_token !== undefined && (typeof lora_civitai_token !== "string" || lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(lora_civitai_token))) ||
       Object.values(state).some((v) => typeof v !== "string")) {
     return errJson(400, "bootstrap_input_invalid");
   }
@@ -947,7 +948,7 @@ async function bootstrapRuntime(req: Request): Promise<Response> {
     const result = await runBootstrap([BOOTSTRAP_PYTHON, BOOTSTRAP_SCRIPT], {
       runtime: { name: owned.name, connectionInfo: { url: connection.url, token: connection.token } },
       workbook,
-      credentials: { TS_AUTHKEY: ts_authkey, BASIC_AUTH_USER: basic_user, BASIC_AUTH_PASS: basic_pass },
+      credentials: { TS_AUTHKEY: ts_authkey, BASIC_AUTH_USER: basic_user, BASIC_AUTH_PASS: basic_pass, ...(lora_civitai_token ? { CIVITAI_TOKEN: lora_civitai_token } : {}) },
       state,
       ...(civitai ? { civitai } : {}),
       ...(Array.isArray(drive_files) && drive_files.length
@@ -961,7 +962,7 @@ async function bootstrapRuntime(req: Request): Promise<Response> {
     }), "/gateway/v1/upstream");
     if (!adopted.ok) {
       // The node identity must remain recoverable even if URL adoption fails.
-      return Response.json({ ok: true, workerHealthy: false, error: "bootstrap_endpoint_invalid", state: result.state, loraInstalled: result.loraInstalled },
+      return Response.json({ ok: true, workerHealthy: false, error: "bootstrap_endpoint_invalid", state: result.state, loraInstalled: result.loraInstalled, loraFailed: result.loraFailed },
         { headers: { "Cache-Control": "no-store" } });
     }
     let workerHealthy = false;
@@ -977,7 +978,7 @@ async function bootstrapRuntime(req: Request): Promise<Response> {
     }
     noteWork();
     // The authenticated caller must put this node identity into the enclave.
-    return Response.json({ ok: true, workerHealthy, upstream: GATEWAY_UPSTREAM, state: result.state, loraInstalled: result.loraInstalled },
+    return Response.json({ ok: true, workerHealthy, upstream: GATEWAY_UPSTREAM, state: result.state, loraInstalled: result.loraInstalled, loraFailed: result.loraFailed },
       { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     if (err instanceof HttpError) throw err;
@@ -991,7 +992,7 @@ async function bootstrapControl(req: Request): Promise<Response> {
   if (!BOOTSTRAP_ENABLED) return errJson(403, "bootstrap_disabled");
   const headers = { "Cache-Control": "no-store" };
   if (req.method === "GET") {
-    return Response.json({ ...(bootstrapJob ?? { status: "idle" }), workbook_transfer: 1, model_cache: 4, bootstrap_allocation: 1 }, { headers });
+    return Response.json({ ...(bootstrapJob ?? { status: "idle" }), workbook_transfer: 1, model_cache: 4, bootstrap_allocation: 1, lora_downloads: 1 }, { headers });
   }
   if (req.method === "DELETE") {
     if (bootstrapJob?.status === "running") return errJson(409, "provisioning_in_progress");
@@ -1015,6 +1016,7 @@ async function bootstrapControl(req: Request): Promise<Response> {
       typeof payload.ts_authkey !== "string" || !payload.ts_authkey ||
       typeof payload.basic_user !== "string" || !/^[^:\s]+$/.test(payload.basic_user) ||
       typeof payload.basic_pass !== "string" || !payload.basic_pass ||
+      (payload.lora_civitai_token !== undefined && (typeof payload.lora_civitai_token !== "string" || payload.lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(payload.lora_civitai_token))) ||
       !payload.state || typeof payload.state !== "object" || Array.isArray(payload.state) ||
       Object.values(payload.state).some(value => typeof value !== "string"))) {
     bootstrapJob = null;

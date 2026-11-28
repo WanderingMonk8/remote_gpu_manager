@@ -6,6 +6,27 @@ const secrets: AutomationSecrets = { controlToken: "control", clientId: "id", cl
   refreshToken: "refresh", tailnetKey: "ts-secret", basicUser: "user", basicPass: "password" };
 
 describe("automation controller", () => {
+  test("passes a saved Civitai token privately for Civitai LoRA URLs and fences old gateways", async () => {
+    const entries = new Map<string, string>();
+    const store = { async get(key: string, user: string) { return entries.get(`${user}:${key}`) ?? null; }, async put(key: string, value: string, user: string) { entries.set(`${user}:${key}`, value); } };
+    const requests: Array<{ path: string; method: string; body: any }> = [];
+    let capability = 0;
+    const call = async (path: string, method: string, _token: string, body?: any) => {
+      requests.push({ path, method, body });
+      return path.endsWith("/bootstrap") && method === "GET" ? { status: "idle", workbook_transfer: 1, bootstrap_allocation: 1, model_cache: 4, lora_downloads: capability } : {};
+    };
+    const c = new AutomationController(store, call);
+    await c.save("owner", secrets);
+    await c.saveCivitaiToken("owner", "civitai-private-token");
+    await c.saveWorkbookSettings("owner", { LORA_URLS: "https://civitai.red/api/download/models/123?fileId=45" });
+    await expect(c.start("owner")).rejects.toThrow("gateway_lora_update_required");
+    expect(requests.some(item => item.path.endsWith("/bootstrap") && item.method === "POST")).toBe(false);
+    capability = 1;
+    await c.start("owner");
+    const body = requests.find(item => item.path.endsWith("/bootstrap") && item.method === "POST")!.body;
+    expect(body.lora_civitai_token).toBe("civitai-private-token");
+    expect(body.workbook.content).not.toContain("civitai-private-token");
+  });
   test("persists optional workflow shift separately per user across reinstalls", async () => {
     const values = new Map<string, string>();
     const store = { async get(k: string, u: string) { return values.get(`${u}:${k}`) ?? null; }, async put(k: string, v: string, u: string) { values.set(`${u}:${k}`, v); } };
@@ -37,6 +58,17 @@ describe("automation controller", () => {
     expect(history.map(entry => [entry.name, entry.url])).toEqual([["actual-lora.safetensors", good]]);
     expect(history[0].id).toHaveLength(64);
     expect(await controller.getLoraHistory("other")).toEqual([]);
+  });
+  test("retains nonsecret LoRA download failures for later inventory checks", async () => {
+    const entries = new Map<string, string>();
+    const store = { async get(key: string, user: string) { return entries.get(`${user}:${key}`) ?? null; }, async put(key: string, value: string, user: string) { entries.set(`${user}:${key}`, value); } };
+    const call = async (path: string, method: string) => method === "GET" && path.endsWith("bootstrap")
+      ? { status: "finished", httpStatus: 200, result: { ok: true, workerHealthy: true, state: { "tailscaled.state": "state" }, loraFailed: [{ index: 1, reason: "access_denied" }] } } : {};
+    const controller = new AutomationController(store, call);
+    await controller.save("owner", secrets);
+    expect((await controller.poll("owner")).loraFailed).toEqual([{ index: 1, reason: "access_denied" }]);
+    expect(await new AutomationController(store, call).getLoraFailures("owner")).toEqual([{ index: 1, reason: "access_denied" }]);
+    expect(await controller.getLoraFailures("another-user")).toBeNull();
   });
   test("new model choices map to supported cache files and require gateway v3", () => {
     const models = ["MOSS SFT BF16", "MOSS Base BF16", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8"];

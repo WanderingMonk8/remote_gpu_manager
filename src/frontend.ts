@@ -94,13 +94,13 @@ export function setup(ctx: SpindleFrontendContext) {
         <label>MOSS shift in downloaded workflow (optional)<input class="rgm-workflow-shift" type="number" min="0" max="100" step="0.01" placeholder="Model default (normally 5)" disabled /></label>
         <p>Leave blank to use the model default. Applies to newly downloaded MOSS workflows; re-import the workflow into Lumiverse after changing it.</p>
         <p class="rgm-workflow-shift-status" role="status">Loading shift setting...</p>
-        <div class="rgm-civitai-settings" hidden>
           <details><summary>Civitai API token</summary>
-        <p>The API token is optional and saved privately. Leave the field blank to keep the saved token.</p>
+        <p>The API token is optional and saved privately. It is used for Civitai checkpoints and LoRA downloads. Leave the field blank to keep the saved token.</p>
         <label>Civitai API token<input class="rgm-civitai-token" type="password" autocomplete="off" /></label>
         <div class="rgm-actions"><button class="rgm-civitai-token-remove" type="button">Remove token</button></div>
         <p class="rgm-civitai-token-status" role="status">Checking saved token...</p>
           </details>
+        <div class="rgm-civitai-settings" hidden>
           <p>Paste a Civitai model or version URL. Only Anima and MOSS SafeTensors checkpoints are supported. Selections are saved automatically for the next start. Optionally select an existing Drive copy to avoid downloading the checkpoint on each fresh runtime. Civitai SHA-256 is checked when available; otherwise only Drive integrity and the filename can be verified.</p>
           <label>Saved checkpoints<select class="rgm-civitai-history"><option value="">No saved checkpoints</option></select></label>
           <p>Choose a previously saved checkpoint, or add one using a Civitai URL below.</p>
@@ -228,6 +228,10 @@ export function setup(ctx: SpindleFrontendContext) {
   });
   const workflowLoraWeight = drawer.root.querySelector(".rgm-workflow-lora-weight") as HTMLInputElement;
   const workflowLoraStatus = drawer.root.querySelector(".rgm-workflow-lora-status") as HTMLParagraphElement;
+  const loraFailureText = (failures: Array<{ index: number; reason: string }>) => {
+    const reasons: Record<string, string> = { access_denied: "access denied; check the Civitai token and model access", http_error: "the download server returned an error", network_error: "network error", invalid_file: "the download was not a valid SafeTensors file", download_failed: "download failed" };
+    return failures.map(failure => `LoRA URL ${failure.index}: ${reasons[failure.reason] ?? "download failed"}.`).join(" ");
+  };
   let workflowLoraSaved = false;
   let workflowLoraDirty = false;
   let workflowLoraVersion = 0;
@@ -589,9 +593,10 @@ export function setup(ctx: SpindleFrontendContext) {
         const none = document.createElement("option"); none.value = ""; none.textContent = "None"; workflowLora.appendChild(none);
         for (const name of payload.result.options) { const option = document.createElement("option"); option.value = name; option.textContent = name; workflowLora.appendChild(option); }
         restoreWorkflowLora(selected);
-        workflowLoraStatus.textContent = selected && !payload.result.options.includes(selected)
+        const failures = Array.isArray(payload.result.failures) ? loraFailureText(payload.result.failures) : "";
+        workflowLoraStatus.textContent = (selected && !payload.result.options.includes(selected)
           ? "Saved LoRA is not installed on this worker. Select an installed LoRA or None."
-          : "Installed LoRAs loaded. Choose a LoRA and weight.";
+          : payload.result.options.length ? "Installed LoRAs loaded. Choose a LoRA and weight." : "No LoRAs are installed on this worker.") + (failures ? ` Last startup: ${failures}` : "");
       } else workflowLoraStatus.textContent = "Could not load LoRAs. Start the worker and try again.";
       return;
     }
@@ -797,6 +802,7 @@ export function setup(ctx: SpindleFrontendContext) {
         civitai_selection_required: "Select and save a compatible Civitai checkpoint before starting Colab.",
         gateway_model_cache_update_required: "The gateway must be updated before starting this model. No runtime was allocated.",
         gateway_workbook_update_required: "The gateway must support extension-supplied workbooks before Colab can start. No runtime was allocated.",
+        gateway_lora_update_required: "The Space gateway must be updated before the saved Civitai token can be used for LoRA downloads. No runtime was allocated.",
       };
       if (payload.action === "automation_start" && payload.error === "bootstrap_result_pending") {
         automationStatus.dataset.tone = "unknown";
@@ -833,6 +839,9 @@ export function setup(ctx: SpindleFrontendContext) {
       automationStatus.textContent = `${payload.action}: ${display}${result.error ? ` (${result.error})` : ""}${result.workerHealthy === true ? " — worker healthy" : result.workerHealthy === false ? " — worker health check failed" : ""}`;
       if (payload.action === "automation_poll" && result.status === "running") automationStatus.textContent = "Colab startup is still in progress. Checking again in 10 seconds.";
       if (payload.action === "automation_poll" && result.status === "finished" && result.workerHealthy === true) automationStatus.textContent = "Colab is ready; worker is healthy.";
+      if (payload.action === "automation_poll" && result.status === "finished" && result.loraFailed?.length) {
+        workflowLoraStatus.textContent = loraFailureText(result.loraFailed);
+      }
       if (payload.action === "automation_poll" && result.status === "finished") send("automation_lora_history_get");
       if (payload.action === "automation_poll" && result.status === "failed") {
         automationStatus.textContent = `The previous Colab startup failed: ${startupFailureText(result.error ?? "bootstrap_failed")} Check runtime before trying again.`;

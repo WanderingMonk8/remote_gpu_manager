@@ -1,7 +1,7 @@
 /** Private stdio interface to the Colab bootstrap worker. Never log its payload. */
 export interface BootstrapRequest {
   runtime: { name: string; connectionInfo: { url: string; token: string } };
-  credentials: { TS_AUTHKEY: string; BASIC_AUTH_USER: string; BASIC_AUTH_PASS: string };
+  credentials: { TS_AUTHKEY: string; BASIC_AUTH_USER: string; BASIC_AUTH_PASS: string; CIVITAI_TOKEN?: string };
   state: Record<string, string>;
   drive?: { token: string; files: Array<{ id: string; name: string }> };
   workbook: { content: string; sha256: string };
@@ -13,6 +13,7 @@ export interface BootstrapResult {
   state: Record<string, string>;
   kernelId: string;
   loraInstalled?: Array<{ url: string; name: string }>;
+  loraFailed?: Array<{ index: number; reason: string }>;
 }
 
 export async function runBootstrap(
@@ -49,7 +50,10 @@ export async function runBootstrap(
     const loraInstalled = result.loraInstalled;
     if (loraInstalled !== undefined && (!Array.isArray(loraInstalled) || loraInstalled.length > 100 || loraInstalled.some((item: any) =>
       typeof item?.url !== "string" || item.url.length > 8192 || typeof item.name !== "string" || item.name.length > 512))) throw new Error("bootstrap_invalid_response");
-    return { funnel: result.funnel, state: result.state, kernelId: result.kernelId, ...(loraInstalled ? { loraInstalled } : {}) };
+    const loraFailed = result.loraFailed;
+    if (loraFailed !== undefined && (!Array.isArray(loraFailed) || loraFailed.length > 100 || loraFailed.some((item: any) =>
+      !Number.isSafeInteger(item?.index) || item.index < 1 || item.index > 100 || !["access_denied", "http_error", "invalid_file", "network_error", "download_failed"].includes(item.reason)))) throw new Error("bootstrap_invalid_response");
+    return { funnel: result.funnel, state: result.state, kernelId: result.kernelId, ...(loraInstalled ? { loraInstalled } : {}), ...(loraFailed ? { loraFailed } : {}) };
   } catch {
     throw new Error("bootstrap_failed");
   } finally {

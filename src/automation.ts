@@ -33,6 +33,7 @@ const WORKFLOW_LORA = "automation-workflow-lora-v1";
 const WORKFLOW_SHIFT = "automation-workflow-shift-v1";
 const LORA_HISTORY = "automation-lora-history-v1";
 const LORA_PENDING = "automation-lora-pending-v1";
+const LORA_FAILURES = "automation-lora-failures-v1";
 const LAST_STARTUP = "automation-last-startup-v1";
 const IDLE_CHOICES = new Set([0, 5, 10, 15, 30]);
 export type DriveFile = { id: string; name: string };
@@ -171,6 +172,15 @@ export class AutomationController {
     const raw = await this.store.get(LORA_HISTORY, user);
     const entries = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(entries) || entries.length > 100) throw new Error("lora_history_invalid");
+    return entries;
+  }
+
+  async getLoraFailures(user: string): Promise<Array<{ index: number; reason: string }> | null> {
+    if (!user) throw new Error("user_required");
+    const raw = await this.store.get(LORA_FAILURES, user);
+    if (raw === null) return null;
+    const entries = JSON.parse(raw);
+    if (!Array.isArray(entries) || entries.length > 100 || entries.some((item: any) => !Number.isSafeInteger(item?.index) || item.index < 1 || item.index > 100 || !["access_denied", "http_error", "invalid_file", "network_error", "download_failed"].includes(item.reason))) throw new Error("lora_failure_report_invalid");
     return entries;
   }
 
@@ -328,6 +338,10 @@ export class AutomationController {
     if (existing.status !== "idle") throw new Error("bootstrap_result_pending");
     if (existing.workbook_transfer !== 1 || existing.bootstrap_allocation !== 1) throw new Error("gateway_workbook_update_required");
     if ((existing.model_cache ?? 1) < requiredModelCacheVersion(String(workbookSettings.MODEL_CHOICE))) throw new Error("gateway_model_cache_update_required");
+    const loraUrls = String(workbookSettings.LORA_URLS).replace(/\n/g, ",").split(",").map(url => url.trim()).filter(Boolean);
+    const needsCivitai = loraUrls.some(url => { try { const host = new URL(url).hostname.toLowerCase(); return ["civitai.com", "www.civitai.com", "civitai.red", "www.civitai.red"].includes(host); } catch { return false; } });
+    const loraToken = needsCivitai ? await this.civitaiToken(user) : "";
+    if (loraToken && existing.lora_downloads !== 1) throw new Error("gateway_lora_update_required");
     const workbook = await bundledWorkbook(workbookSettings);
     await this.call("/gateway/v1/runtime/workbook-check", "POST", s.controlToken, { workbook });
     await this.call("/gateway/v1/runtime/credentials", "POST", s.controlToken,
@@ -335,10 +349,10 @@ export class AutomationController {
     if (filesToRestore.length) await this.call("/gateway/v1/runtime/cache-check", "POST", s.controlToken, { files: filesToRestore });
     const idleMinutes = await this.getIdlePreference(user);
     if (idleMinutes !== null) await this.call("/gateway/v1/runtime/idle", "PUT", s.controlToken, { minutes: idleMinutes });
-    await this.store.put(LORA_PENDING, JSON.stringify(String(workbookSettings.LORA_URLS).replace(/\n/g, ",").split(",").map(url => url.trim()).filter(Boolean)), user);
+    await this.store.put(LORA_PENDING, JSON.stringify(loraUrls), user);
     await this.call("/gateway/v1/runtime/bootstrap", "POST", s.controlToken,
       { allocate: choice ? { accelerator: choice.accelerator, shape: choice.shape, confirm_non_default: choice.confirmNonDefault } : {},
-        ts_authkey: s.tailnetKey, basic_user: s.basicUser, basic_pass: s.basicPass, state, drive_files: filesToRestore, workbook, ...(custom ? { civitai: { ...custom, token: await this.civitaiToken(user) } } : {}) });
+        ts_authkey: s.tailnetKey, basic_user: s.basicUser, basic_pass: s.basicPass, state, drive_files: filesToRestore, workbook, ...(loraToken ? { lora_civitai_token: loraToken } : {}), ...(custom ? { civitai: { ...custom, token: await this.civitaiToken(user) } } : {}) });
   }
 
   async lastStartup(user: string): Promise<{ error: string; at: string } | null> {
@@ -351,7 +365,7 @@ export class AutomationController {
     return { error: result.error, at: result.at };
   }
 
-  async poll(user: string): Promise<{ status: string; workerHealthy?: boolean; error?: string }> {
+  async poll(user: string): Promise<{ status: string; workerHealthy?: boolean; error?: string; loraFailed?: Array<{ index: number; reason: string }> }> {
     const { controlToken } = await this.secrets(user);
     const job = await this.call("/gateway/v1/runtime/bootstrap", "GET", controlToken);
     if (job.status !== "finished") return { status: job.status };
@@ -368,8 +382,11 @@ export class AutomationController {
     // Save before acknowledging: an enclave failure must leave the job recoverable.
     await this.store.put(STATE, JSON.stringify(job.result.state), user);
     await this.recordLoraHistory(user, job.result.loraInstalled);
+    if (Array.isArray(job.result.loraFailed)) await this.store.put(LORA_FAILURES, JSON.stringify(job.result.loraFailed), user);
+    else await this.store.put(LORA_FAILURES, "[]", user);
     await this.call("/gateway/v1/runtime/bootstrap", "DELETE", controlToken);
     return { status: "finished", workerHealthy: job.result.workerHealthy === true,
+      ...(Array.isArray(job.result.loraFailed) ? { loraFailed: job.result.loraFailed } : {}),
       ...(typeof job.result.error === "string" && /^[a-z_]+$/.test(job.result.error) ? { error: job.result.error } : {}) };
   }
 

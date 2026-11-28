@@ -25,4 +25,9 @@ describe("bootstrap worker stdio", () => {
     const result = await runBootstrap([process.execPath, "-e", script], request, 5000);
     expect(result.loraInstalled).toEqual([{ url: "https://civitai.red/api/download/models/1", name: "model.safetensors" }]);
   });
+  test("passes sanitized download failures through the worker bridge", async () => {
+    const script = `console.log(JSON.stringify({ok:true, funnel:'https://worker.example', state:{}, kernelId:'kernel-1', loraFailed:[{index:1,reason:'access_denied'}]}))`;
+    const result = await runBootstrap([process.execPath, "-e", script], request, 5000);
+    expect(result.loraFailed).toEqual([{ index: 1, reason: "access_denied" }]);
+  });
 });

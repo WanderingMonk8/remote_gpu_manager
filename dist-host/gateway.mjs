@@ -43,7 +43,10 @@ async function runBootstrap(command, request, timeoutMs = 30 * 60000) {
     const loraInstalled = result.loraInstalled;
     if (loraInstalled !== undefined && (!Array.isArray(loraInstalled) || loraInstalled.length > 100 || loraInstalled.some((item) => typeof item?.url !== "string" || item.url.length > 8192 || typeof item.name !== "string" || item.name.length > 512)))
       throw new Error("bootstrap_invalid_response");
-    return { funnel: result.funnel, state: result.state, kernelId: result.kernelId, ...loraInstalled ? { loraInstalled } : {} };
+    const loraFailed = result.loraFailed;
+    if (loraFailed !== undefined && (!Array.isArray(loraFailed) || loraFailed.length > 100 || loraFailed.some((item) => !Number.isSafeInteger(item?.index) || item.index < 1 || item.index > 100 || !["access_denied", "http_error", "invalid_file", "network_error", "download_failed"].includes(item.reason))))
+      throw new Error("bootstrap_invalid_response");
+    return { funnel: result.funnel, state: result.state, kernelId: result.kernelId, ...loraInstalled ? { loraInstalled } : {}, ...loraFailed ? { loraFailed } : {} };
   } catch {
     throw new Error("bootstrap_failed");
   } finally {
@@ -1070,10 +1073,10 @@ async function bootstrapRuntime(req) {
   } catch {
     return errJson(400, "invalid_json");
   }
-  const { ts_authkey, basic_user, basic_pass, state, drive_files, workbook, civitai } = body ?? {};
+  const { ts_authkey, basic_user, basic_pass, state, drive_files, workbook, civitai, lora_civitai_token } = body ?? {};
   if (!await validateWorkbook(workbook))
     return errJson(400, "workbook_invalid");
-  if (typeof ts_authkey !== "string" || typeof basic_user !== "string" || !/^[^:\s]+$/.test(basic_user) || typeof basic_pass !== "string" || !basic_pass || !state || typeof state !== "object" || Array.isArray(state) || Object.values(state).some((v) => typeof v !== "string")) {
+  if (typeof ts_authkey !== "string" || typeof basic_user !== "string" || !/^[^:\s]+$/.test(basic_user) || typeof basic_pass !== "string" || !basic_pass || !state || typeof state !== "object" || Array.isArray(state) || lora_civitai_token !== undefined && (typeof lora_civitai_token !== "string" || lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(lora_civitai_token)) || Object.values(state).some((v) => typeof v !== "string")) {
     return errJson(400, "bootstrap_input_invalid");
   }
   provisioning = true;
@@ -1088,7 +1091,7 @@ async function bootstrapRuntime(req) {
     const result = await runBootstrap([BOOTSTRAP_PYTHON, BOOTSTRAP_SCRIPT], {
       runtime: { name: owned.name, connectionInfo: { url: connection.url, token: connection.token } },
       workbook,
-      credentials: { TS_AUTHKEY: ts_authkey, BASIC_AUTH_USER: basic_user, BASIC_AUTH_PASS: basic_pass },
+      credentials: { TS_AUTHKEY: ts_authkey, BASIC_AUTH_USER: basic_user, BASIC_AUTH_PASS: basic_pass, ...lora_civitai_token ? { CIVITAI_TOKEN: lora_civitai_token } : {} },
       state,
       ...civitai ? { civitai } : {},
       ...Array.isArray(drive_files) && drive_files.length ? { drive: { token: await ensureAccessToken(), files: drive_files } } : {}
@@ -1100,7 +1103,7 @@ async function bootstrapRuntime(req) {
       body: JSON.stringify({ url: result.funnel, basic_auth: `${basic_user}:${basic_pass}` })
     }), "/gateway/v1/upstream");
     if (!adopted.ok) {
-      return Response.json({ ok: true, workerHealthy: false, error: "bootstrap_endpoint_invalid", state: result.state, loraInstalled: result.loraInstalled }, { headers: { "Cache-Control": "no-store" } });
+      return Response.json({ ok: true, workerHealthy: false, error: "bootstrap_endpoint_invalid", state: result.state, loraInstalled: result.loraInstalled, loraFailed: result.loraFailed }, { headers: { "Cache-Control": "no-store" } });
     }
     let workerHealthy = false;
     try {
@@ -1111,7 +1114,7 @@ async function bootstrapRuntime(req) {
       }
     } catch {}
     noteWork();
-    return Response.json({ ok: true, workerHealthy, upstream: GATEWAY_UPSTREAM, state: result.state, loraInstalled: result.loraInstalled }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ ok: true, workerHealthy, upstream: GATEWAY_UPSTREAM, state: result.state, loraInstalled: result.loraInstalled, loraFailed: result.loraFailed }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     if (err instanceof HttpError)
       throw err;
@@ -1125,7 +1128,7 @@ async function bootstrapControl(req) {
     return errJson(403, "bootstrap_disabled");
   const headers = { "Cache-Control": "no-store" };
   if (req.method === "GET") {
-    return Response.json({ ...bootstrapJob ?? { status: "idle" }, workbook_transfer: 1, model_cache: 4, bootstrap_allocation: 1 }, { headers });
+    return Response.json({ ...bootstrapJob ?? { status: "idle" }, workbook_transfer: 1, model_cache: 4, bootstrap_allocation: 1, lora_downloads: 1 }, { headers });
   }
   if (req.method === "DELETE") {
     if (bootstrapJob?.status === "running")
@@ -1152,7 +1155,7 @@ async function bootstrapControl(req) {
     bootstrapJob = null;
     return errJson(400, "invalid_json");
   }
-  if (payload?.allocate !== undefined && (!await validateWorkbook(payload.workbook) || typeof payload.ts_authkey !== "string" || !payload.ts_authkey || typeof payload.basic_user !== "string" || !/^[^:\s]+$/.test(payload.basic_user) || typeof payload.basic_pass !== "string" || !payload.basic_pass || !payload.state || typeof payload.state !== "object" || Array.isArray(payload.state) || Object.values(payload.state).some((value) => typeof value !== "string"))) {
+  if (payload?.allocate !== undefined && (!await validateWorkbook(payload.workbook) || typeof payload.ts_authkey !== "string" || !payload.ts_authkey || typeof payload.basic_user !== "string" || !/^[^:\s]+$/.test(payload.basic_user) || typeof payload.basic_pass !== "string" || !payload.basic_pass || payload.lora_civitai_token !== undefined && (typeof payload.lora_civitai_token !== "string" || payload.lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(payload.lora_civitai_token)) || !payload.state || typeof payload.state !== "object" || Array.isArray(payload.state) || Object.values(payload.state).some((value) => typeof value !== "string"))) {
     bootstrapJob = null;
     return errJson(400, "bootstrap_input_invalid");
   }

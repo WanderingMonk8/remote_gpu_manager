@@ -92,7 +92,7 @@ if 'images' in globals():
 print('RGM_IMAGES:' + json.dumps(_out))
 """
 
-ENV_KEYS = ("TS_AUTHKEY", "BASIC_AUTH_USER", "BASIC_AUTH_PASS")
+ENV_KEYS = ("TS_AUTHKEY", "BASIC_AUTH_USER", "BASIC_AUTH_PASS", "CIVITAI_TOKEN")
 
 
 def user_env(name):
@@ -428,6 +428,15 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
                 entries = json.loads(match.group(1))
                 if isinstance(entries, list):
                     hooks["lora_installed"] = entries
+            except (ValueError, TypeError):
+                pass
+        ok, _, report = execute_live(ws, session_id, "import json; print('RGM_LORA_FAILURES:' + json.dumps(globals().get('RGM_LORA_FAILURES', [])))", timeout=30, echo=False)
+        match = re.search(r"RGM_LORA_FAILURES:(\[[^\n]*\])", report or "") if ok else None
+        if match:
+            try:
+                entries = json.loads(match.group(1))
+                if isinstance(entries, list):
+                    hooks["lora_failed"] = entries
             except (ValueError, TypeError):
                 pass
     elif not args.no_state:

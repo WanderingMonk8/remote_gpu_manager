@@ -206,7 +206,7 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
           const response = await spindle.cors(`${DEFAULT_GATEWAY_URL}/object_info/LoraLoaderModelOnly`, { method: "GET" });
           if (response.status !== 200) throw new Error("workflow_worker_unreachable");
           let data: any; try { data = JSON.parse(response.body); } catch { throw new Error("workflow_lora_inventory_invalid"); }
-          result = { options: workerLoraOptions(data) }; break;
+          result = { options: workerLoraOptions(data), failures: await automation.getLoraFailures(userId) }; break;
         }
         case "automation_workflow_download": {
           const inventory: Record<string, unknown> = {};

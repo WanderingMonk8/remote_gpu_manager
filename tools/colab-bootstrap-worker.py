@@ -64,6 +64,8 @@ def main():
         response = {"ok": True, "funnel": hooks["funnel"], "state": hooks["state"], "kernelId": hooks["kernel_id"]}
         if "lora_installed" in hooks:
             response["loraInstalled"] = hooks["lora_installed"]
+        if "lora_failed" in hooks:
+            response["loraFailed"] = hooks["lora_failed"]
     except Exception:
         response = {"ok": False, "error": "bootstrap_failed"}
     sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
