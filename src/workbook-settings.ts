@@ -1,6 +1,9 @@
 /** Supported noninteractive workbook startup preferences. */
 export const workbookSettings = [
   { key: "MODEL_CHOICE", label: "Model for next startup", type: "select", default: "MOSS SFT INT8", options: ["Custom Civitai", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8", "Anima Aesthetic v1.0", "Anima Aesthetic v1.0b", "Anima Aesthetic v1.1", "Anima Base v1.0", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima Turbo v1.0", "Anima Turbo v1.1", "MOSS Base BF16", "MOSS Base INT8", "MOSS SFT BF16", "MOSS SFT INT8"] },
+  { key: "ENABLE_SEEDVR2_UPSCALE", label: "Upscale every generated image with SeedVR2", type: "boolean", default: false, section: "SeedVR2 upscaling" },
+  { key: "SEEDVR2_MODEL", label: "SeedVR2 3B cache file", type: "select", default: "seedvr2_3b_int8_convrot.safetensors", options: ["seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors"], section: "SeedVR2 upscaling" },
+  { key: "SEEDVR2_SCALE", label: "Upscale level", type: "select", default: "2", options: ["1.5", "2", "3", "4"], section: "SeedVR2 upscaling" },
   { key: "UPDATE_COMFYUI", label: "Update ComfyUI during startup", type: "boolean", default: false },
   { key: "INSTALL_ANIMA_ADAPTER", label: "Install Anima reference adapter", type: "boolean", default: true },
   { key: "DOWNLOAD_ADAPTER_WEIGHTS", label: "Download Anima adapter weights", type: "boolean", default: false },
@@ -28,6 +31,14 @@ export function validateWorkbookSettings(input: unknown): WorkbookSettings {
     values[field.key] = value as boolean | number | string;
   }
   return values;
+}
+
+export const seedvr2VaeFile = "seedvr2_ema_vae_fp16.safetensors";
+export const seedvr2ModelFiles = ["seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors"] as const;
+export function seedvr2RequiredFiles(enabled: boolean, model: string): string[] {
+  if (!enabled) return [];
+  if (!(seedvr2ModelFiles as readonly string[]).includes(model)) throw new Error("workbook_settings_invalid");
+  return [model, seedvr2VaeFile];
 }
 
 export function requiredModelFiles(model: string): string[] {

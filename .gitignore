@@ -39,3 +39,9 @@ bootstrap-out/
 
 # Persisted tailnet node identity (sensitive; never commit)
 tools/.tailnet-state/
+
+# Local Hugging Face recovery export and downloaded setup artifacts (may contain user data)
+.hf-recovery-work/
+
+# Local editor workspace shortcut
+remote_GPU_manager.code-workspace

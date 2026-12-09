@@ -1,6 +1,6 @@
 import { validateWorkflowLora, validateWorkflowShift, type WorkflowLora } from "./workflow-export";
 import { validateCivitaiSelection, type CivitaiSelection } from "./civitai";
-import { requiredModelCacheVersion, requiredModelFiles, validateWorkbookSettings, type WorkbookSettings } from "./workbook-settings";
+import { requiredModelCacheVersion, requiredModelFiles, seedvr2RequiredFiles, validateWorkbookSettings, type WorkbookSettings } from "./workbook-settings";
 import { bundledWorkbook } from "./workbook";
 /** Automation orchestration with injected enclave and loopback transport. */
 export interface AutomationSecrets {
@@ -46,6 +46,7 @@ export function validGpuPreference(choice: any): choice is GpuPreference {
 }
 const DEFAULT_FILES = ["moss_image_sft_int8_convrot.safetensors", "qwen3.5_9b_w4a8_gptq.safetensors", "flux2-vae_small.safetensors"];
 const MODEL_FILES = new Set([...DEFAULT_FILES, "moss_image_base_int8_convrot.safetensors", "moss_image_base_bf16.safetensors", "moss_image_sft_bf16.safetensors", "Anima-2.9B-preview-v1.safetensors", "Anima-2.9B-preview-v1_int8_convrot.safetensors", "qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors",
+  "seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors", "seedvr2_ema_vae_fp16.safetensors",
   ...["base-v1.0", "turbo-v1.0", "turbo-v1.1", "aesthetic-v1.0", "aesthetic-v1.0b", "aesthetic-v1.1", "preview", "preview2", "preview3-base"].map(name => `anima-${name}.safetensors`)]);
 
 export function driveSelectionIssue(files: DriveFile[]): string | null {
@@ -96,11 +97,15 @@ export class AutomationController {
     return raw ? validateCivitaiSelection(JSON.parse(raw)) : null;
   }
 
-  private async cacheRequirements(user: string, model: string): Promise<string[]> {
-    if (model !== "Custom Civitai") return requiredModelFiles(model);
-    const selection = await this.getCivitaiSelection(user);
-    if (!selection) return [];
-    return selection.version.family === "anima" ? ["qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors"] : ["qwen3.5_9b_w4a8_gptq.safetensors", "flux2-vae_small.safetensors"];
+  private async cacheRequirements(user: string, settings: WorkbookSettings): Promise<string[]> {
+    const model = String(settings.MODEL_CHOICE);
+    let base: string[];
+    if (model !== "Custom Civitai") base = requiredModelFiles(model);
+    else {
+      const selection = await this.getCivitaiSelection(user);
+      base = !selection ? [] : selection.version.family === "anima" ? ["qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors"] : ["qwen3.5_9b_w4a8_gptq.safetensors", "flux2-vae_small.safetensors"];
+    }
+    return [...base, ...seedvr2RequiredFiles(settings.ENABLE_SEEDVR2_UPSCALE === true, String(settings.SEEDVR2_MODEL))];
   }
 
   private civitaiCacheKey(selection: CivitaiSelection): string {
@@ -272,8 +277,8 @@ export class AutomationController {
     const merged = new Map(previous.map(file => [file.name, file]));
     for (const file of files) merged.set(file.name, { id: file.id, name: file.name });
     const allFiles = [...merged.values()];
-    const model = String((await this.getWorkbookSettings(user)).MODEL_CHOICE);
-    const missing = (await this.cacheRequirements(user, model)).filter(name => !merged.has(name));
+    const settings = await this.getWorkbookSettings(user);
+    const missing = (await this.cacheRequirements(user, settings)).filter(name => !merged.has(name));
     await this.store.put(DRIVE, JSON.stringify(allFiles), user);
     return { saved: true, complete: missing.length === 0, missing };
   }
@@ -290,8 +295,8 @@ export class AutomationController {
     const saved = await this.store.get(DRIVE, user);
     const files: DriveFile[] = saved ? JSON.parse(saved) : [];
     if (!Array.isArray(files) || (files.length > 0 && driveSelectionIssue(files))) throw new Error("drive_selection_invalid");
-    const model = String((await this.getWorkbookSettings(user)).MODEL_CHOICE);
-    return { saved: files.length > 0, missing: (await this.cacheRequirements(user, model)).filter(name => !files.some(file => file.name === name)), savedNames: files.map(file => file.name) };
+    const settings = await this.getWorkbookSettings(user);
+    return { saved: files.length > 0, missing: (await this.cacheRequirements(user, settings)).filter(name => !files.some(file => file.name === name)), savedNames: files.map(file => file.name) };
   }
 
   private async secrets(user: string): Promise<AutomationSecrets> {
@@ -330,7 +335,7 @@ export class AutomationController {
     const workbookSettings = await this.getWorkbookSettings(user);
     const custom = workbookSettings.MODEL_CHOICE === "Custom Civitai" ? await this.getCivitaiSelection(user) : null;
     if (workbookSettings.MODEL_CHOICE === "Custom Civitai" && !custom) throw new Error("civitai_selection_required");
-    const requiredFiles = await this.cacheRequirements(user, String(workbookSettings.MODEL_CHOICE));
+    const requiredFiles = await this.cacheRequirements(user, workbookSettings);
     const customCache = custom ? await this.getCivitaiCache(user) : null;
     const filesToRestore = driveFiles.filter(file => requiredFiles.includes(file.name));
     if (customCache) filesToRestore.push(customCache);

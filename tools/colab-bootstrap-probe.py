@@ -396,7 +396,8 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
             drive_spec.loader.exec_module(drive_module)
             drive = hooks["drive"]
             model = drive_module.workbook_model(cells[6])
-            code = drive_module.build_restore_cell(drive["token"], drive["files"], model, hooks.get("civitai", {}).get("version", {}).get("family"), hooks.get("civitai"))
+            seedvr2_enabled, seedvr2_model = drive_module.workbook_seedvr2(cells[6])
+            code = drive_module.build_restore_cell(drive["token"], drive["files"], model, hooks.get("civitai", {}).get("version", {}).get("family"), hooks.get("civitai"), seedvr2_enabled, seedvr2_model)
             ok, _, _ = execute_live(ws, session_id, code, timeout=args.timeout, echo=False)
             if not ok:
                 raise RuntimeError("Drive cache restore failed")

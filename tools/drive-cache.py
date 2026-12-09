@@ -15,6 +15,11 @@ FILES = {
     "flux2-vae_small.safetensors": "vae",
     "qwen_3_06b_base.safetensors": "text_encoders",
     "qwen_image_vae.safetensors": "vae",
+    "seedvr2_3b_int8_convrot.safetensors": "diffusion_models",
+    "seedvr2_3b_fp8_e4m3fn.safetensors": "diffusion_models",
+    "seedvr2_3b_fp16.safetensors": "diffusion_models",
+    "seedvr2_3b_nvfp4.safetensors": "diffusion_models",
+    "seedvr2_ema_vae_fp16.safetensors": "vae",
     **{f"anima-{name}.safetensors": "diffusion_models" for name in (
         "base-v1.0", "turbo-v1.0", "turbo-v1.1", "aesthetic-v1.0",
         "aesthetic-v1.0b", "aesthetic-v1.1", "preview", "preview2", "preview3-base")},
@@ -48,7 +53,18 @@ def workbook_model(source):
     return model
 
 
-def build_restore_cell(token, files, model="MOSS SFT INT8", family=None, custom=None):
+def workbook_seedvr2(source):
+    enabled = re.findall(r"^ENABLE_SEEDVR2_UPSCALE\s*=\s*(True|False)\s*#\s*@param", source, re.MULTILINE)
+    models = re.findall(r"^SEEDVR2_MODEL\s*=\s*(['\"])(.*?)\1\s*#\s*@param", source, re.MULTILINE)
+    if len(enabled) != 1 or len(models) != 1 or models[0][1] not in {
+        "seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors",
+        "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors",
+    }:
+        raise ValueError("invalid SeedVR2 settings")
+    return enabled[0] == "True", models[0][1]
+
+
+def build_restore_cell(token, files, model="MOSS SFT INT8", family=None, custom=None, seedvr2_enabled=False, seedvr2_model="seedvr2_3b_int8_convrot.safetensors"):
 
     if not token or not isinstance(files, list) or not files:
         raise ValueError("drive cache and access token required")
@@ -77,6 +93,9 @@ def build_restore_cell(token, files, model="MOSS SFT INT8", family=None, custom=
         required = {"qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors"} if family == "anima" else {"qwen3.5_9b_w4a8_gptq.safetensors", "flux2-vae_small.safetensors"} if family == "moss" else None
     else:
         required = MODELS.get(model)
+    if seedvr2_enabled:
+        if seedvr2_model not in FILES or FILES[seedvr2_model] != "diffusion_models": raise ValueError("invalid SeedVR2 model")
+        required = tuple(required or ()) + (seedvr2_model, "seedvr2_ema_vae_fp16.safetensors")
     if not required or not names.issubset(set(required) | ({custom_name} if custom_name else set())):
         raise ValueError("selected cache does not match model")
     payload = base64.b64encode(json.dumps({"token": token, "files": selected}).encode()).decode()

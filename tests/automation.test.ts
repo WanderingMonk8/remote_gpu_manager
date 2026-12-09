@@ -84,6 +84,19 @@ describe("automation controller", () => {
     expect(requiredModelCacheVersion("Anima Base v1.0")).toBe(2);
   });
 
+  test("adds the selected SeedVR2 model and shared VAE to startup cache requirements only when enabled", async () => {
+    const entries = new Map<string, string>();
+    const c = new AutomationController({ async get(key, user) { return entries.get(`${user}:${key}`) ?? null; }, async put(key, value, user) { entries.set(`${user}:${key}`, value); } }, async () => ({}));
+    await c.saveDriveFiles("owner", [{ id: "base", name: "moss_image_sft_int8_convrot.safetensors" }, { id: "text", name: "qwen3.5_9b_w4a8_gptq.safetensors" }, { id: "vae", name: "flux2-vae_small.safetensors" }]);
+    expect((await c.driveStatus("owner")).missing).toEqual([]);
+    await c.saveWorkbookSettings("owner", { ENABLE_SEEDVR2_UPSCALE: true, SEEDVR2_MODEL: "seedvr2_3b_fp8_e4m3fn.safetensors" });
+    expect((await c.driveStatus("owner")).missing).toEqual(["seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_ema_vae_fp16.safetensors"]);
+    await c.saveDriveFiles("owner", [{ id: "seed", name: "seedvr2_3b_fp8_e4m3fn.safetensors" }, { id: "seedvae", name: "seedvr2_ema_vae_fp16.safetensors" }]);
+    expect((await c.driveStatus("owner")).missing).toEqual([]);
+    await c.saveWorkbookSettings("owner", { ENABLE_SEEDVR2_UPSCALE: false });
+    expect((await c.driveStatus("owner")).missing).toEqual([]);
+  });
+
   test("blocks newly added models on an older gateway before allocating", async () => {
     const entries = new Map<string, string>();
     const calls: string[] = [];
@@ -114,7 +127,7 @@ describe("automation controller", () => {
       { id: "b", name: "qwen3.5_9b_w4a8_gptq.safetensors" },
       { id: "c", name: "flux2-vae_small.safetensors" },
     ]);
-    await c.saveWorkbookSettings("owner", { VRAM_MODE: "lowvram", BEAT_SECONDS: 15, LORA_URLS: "" });
+    await c.saveWorkbookSettings("owner", { VRAM_MODE: "lowvram", BEAT_SECONDS: 15, LORA_URLS: "", ENABLE_SEEDVR2_UPSCALE: true, SEEDVR2_MODEL: "seedvr2_3b_fp8_e4m3fn.safetensors", SEEDVR2_SCALE: "3" });
     const reinstalled = new AutomationController(store, call);
     expect((await reinstalled.getWorkbookSettings("owner")).VRAM_MODE).toBe("lowvram");
     expect((await reinstalled.getWorkbookSettings("other")).VRAM_MODE).toBe("normalvram");
@@ -123,6 +136,9 @@ describe("automation controller", () => {
     const workbook = calls.find(c => c.path.endsWith("/workbook-check"))?.body.workbook;
     const cells = JSON.parse(workbook.content).cells.map((cell: any) => cell.source?.join("") ?? "");
     expect(cells[8]).toContain("BEAT_SECONDS = 15");
+    expect(cells[6]).toContain("ENABLE_SEEDVR2_UPSCALE = True");
+    expect(cells[6]).toContain("SEEDVR2_MODEL = \"seedvr2_3b_fp8_e4m3fn.safetensors\"");
+    expect(cells[6]).toContain("SEEDVR2_SCALE = \"3\"");
     expect(cells[10]).toContain('VRAM_MODE = "lowvram"');
     expect(cells[16]).toContain('LORA_URLS=""');
     expect(cells[16]).toContain("UPLOAD_LOCAL_LORA=False");

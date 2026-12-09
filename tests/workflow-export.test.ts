@@ -42,4 +42,17 @@ describe("worker workflow export", () => {
     const anima = inventory(["anima"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]);
     expect(() => workflowFromInventory(anima, undefined, 5)).toThrow("workflow_shift_moss_only");
   });
+  test("routes every generated image through SeedVR2 only when enabled", () => {
+    const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors", "seedvr2_3b_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors", "seedvr2_ema_vae_fp16.safetensors"]);
+    for (const node of ["ImageScaleBy", "SeedVR2Preprocess", "SeedVR2Conditioning", "VAEEncode", "VAEDecode", "SeedVR2PostProcessing"]) data[node] = {};
+    const graph = workflowFromInventory(data, undefined, null, { enabled: true, model: "seedvr2_3b_int8_convrot.safetensors", scale: 2 });
+    expect(graph["9"].inputs.images).toEqual(["208", 0]);
+    expect(graph["200"].inputs.scale_by).toBe(2);
+    expect(graph["208"].inputs.images).toEqual(["207", 0]);
+    expect(workflowFromInventory(data)["9"].inputs.images).toEqual(["8", 0]);
+    expect(() => workflowFromInventory(data, undefined, null, { enabled: true, model: "not-a-seed-model.safetensors", scale: 2 })).toThrow("workflow_seedvr2_invalid");
+    expect(() => workflowFromInventory(data, undefined, null, { enabled: true, model: "seedvr2_3b_int8_convrot.safetensors", scale: 5 })).toThrow("workflow_seedvr2_invalid");
+    delete data.SeedVR2Conditioning;
+    expect(() => workflowFromInventory(data, undefined, null, { enabled: true, model: "seedvr2_3b_int8_convrot.safetensors", scale: 2 })).toThrow("workflow_seedvr2_nodes_missing");
+  });
 });

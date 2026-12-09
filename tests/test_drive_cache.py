@@ -54,6 +54,13 @@ class DriveCacheTests(unittest.TestCase):
                 self.assertEqual((profile["checkpoint"], profile["encoder"], profile["vae"]), required)
                 self.assertTrue(set(required).issubset(drive.FILES))
 
+    def test_seedvr2_cache_selection_is_conditional_and_whitelisted(self):
+        selected = [{"id": "seed", "name": "seedvr2_3b_fp8_e4m3fn.safetensors"}, {"id": "vae", "name": "seedvr2_ema_vae_fp16.safetensors"}]
+        self.assertTrue(drive.build_restore_cell("token", selected, "MOSS SFT INT8", seedvr2_enabled=True, seedvr2_model=selected[0]["name"]))
+        with self.assertRaises(ValueError): drive.build_restore_cell("token", selected, "MOSS SFT INT8")
+        self.assertEqual(drive.workbook_seedvr2("ENABLE_SEEDVR2_UPSCALE = True # @param {type:\"boolean\"}\nSEEDVR2_MODEL = 'seedvr2_3b_nvfp4.safetensors' # @param []"), (True, "seedvr2_3b_nvfp4.safetensors"))
+        with self.assertRaises(ValueError): drive.workbook_seedvr2("ENABLE_SEEDVR2_UPSCALE = True # @param {type:\"boolean\"}\nSEEDVR2_MODEL = '../bad' # @param []")
+
     def test_custom_model_overrides_builtin_checkpoint_for_each_family(self):
         import os
         notebook = json.loads((path.parents[1] / "Unified_MOSS_Anima_Colab_Studio_Tailscale_Final.ipynb").read_text(encoding="utf-8"))

@@ -1,7 +1,7 @@
 import type { SpindleFrontendContext } from "lumiverse-spindle-types";
 import { chooseDriveFiles } from "./drive-picker";
 import { driveSelectionIssue, validGpuPreference } from "./automation";
-import { requiredModelFiles, workbookSettings } from "./workbook-settings";
+import { requiredModelFiles, seedvr2RequiredFiles, workbookSettings } from "./workbook-settings";
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/><rect x="2.5" y="9" width="2" height="6"/><rect x="19.5" y="9" width="2" height="6"/><path d="M9.5 2.5v2M12 2.5v2M14.5 2.5v2M9.5 19.5v2M12 19.5v2M14.5 19.5v2"/></svg>`;
 
@@ -316,6 +316,9 @@ export function setup(ctx: SpindleFrontendContext) {
     cacheFiles.appendChild(heading);
     const list = document.createElement("ul");
     const required = model === "Custom Civitai" ? (savedCivitaiSelection ? (savedCivitaiSelection.version.family === "anima" ? ["qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors"] : ["qwen3.5_9b_w4a8_gptq.safetensors", "flux2-vae_small.safetensors"]) : []) : requiredModelFiles(model);
+    const upscaleEnabled = (settingsRoot.querySelector('[data-workbook-setting="ENABLE_SEEDVR2_UPSCALE"]') as HTMLInputElement | null)?.checked ?? false;
+    const upscaleModel = (settingsRoot.querySelector('[data-workbook-setting="SEEDVR2_MODEL"]') as HTMLSelectElement | null)?.value ?? "seedvr2_3b_int8_convrot.safetensors";
+    required.push(...seedvr2RequiredFiles(upscaleEnabled, upscaleModel));
     if (model === "Custom Civitai" && !savedCivitaiSelection) { const note = document.createElement("p"); note.textContent = "Choose a custom checkpoint to see its required encoder and VAE."; cacheFiles.appendChild(note); }
     for (const name of required) {
       const item = document.createElement("li");
@@ -325,6 +328,7 @@ export function setup(ctx: SpindleFrontendContext) {
     cacheFiles.appendChild(list);
   }
   let settingsTimer: ReturnType<typeof setTimeout> | null = null;
+  const settingSections = new Map<string, HTMLElement>();
   for (const field of workbookSettings) {
     const label = document.createElement("label");
     label.textContent = field.label;
@@ -339,7 +343,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (field.type === "integer") { item.min = String(field.min); item.max = String(field.max); item.step = "1"; }
     }
     input.addEventListener("input", () => { settingsDirty = true; if (field.type === "text" || field.type === "integer") { if (settingsTimer) clearTimeout(settingsTimer); settingsTimer = setTimeout(() => saveWorkbookSettings(), AUTOSAVE_DELAY_MS); } });
-    input.addEventListener("change", () => { settingsDirty = true; if (settingsTimer) clearTimeout(settingsTimer); if (field.key === "MODEL_CHOICE") renderCacheFiles(); saveWorkbookSettings(); });
+    input.addEventListener("change", () => { settingsDirty = true; if (settingsTimer) clearTimeout(settingsTimer); if (field.key === "MODEL_CHOICE" || field.key === "ENABLE_SEEDVR2_UPSCALE" || field.key === "SEEDVR2_MODEL") renderCacheFiles(); saveWorkbookSettings(); });
     label.appendChild(input);
     if (field.key === "LORA_URLS") {
       const section = document.createElement("details");
@@ -356,6 +360,22 @@ export function setup(ctx: SpindleFrontendContext) {
       section.appendChild(heading); section.appendChild(savedLabel); section.appendChild(savedHelp); section.appendChild(urlDetails);
       section.appendChild(drawer.root.querySelector(".rgm-workflow-lora-controls")!);
       settingsRoot.appendChild(section);
+    } else if ("section" in field && field.section) {
+      let section = settingSections.get(field.section);
+      if (!section) {
+        section = document.createElement("details");
+        section.className = "rgm-setting-section";
+        const heading = document.createElement("summary"); heading.textContent = field.section;
+        section.appendChild(heading);
+        if (field.section === "SeedVR2 upscaling") {
+          const help = document.createElement("p");
+          help.textContent = "When enabled, the exported Lumiverse workflow upscales every generated image. After changing these options, download and import the workflow again. The selected model and shared VAE are restored from Drive when selected, or downloaded at startup.";
+          section.appendChild(help);
+        }
+        settingSections.set(field.section, section);
+        settingsRoot.appendChild(section);
+      }
+      section.appendChild(label);
     } else settingsRoot.appendChild(label);
   }
   function showWorkbookSettings(settings: Record<string, any>) {

@@ -1,5 +1,12 @@
 ﻿/** Construct an importable API workflow only when the worker inventory is unambiguous. */
 export type WorkflowLora = { name: string; weight: number };
+export type SeedVR2Settings = { enabled: boolean; model: string; scale: number };
+const SEEDVR2_MODELS = ["seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors"];
+export function validateSeedVR2Settings(value: SeedVR2Settings): SeedVR2Settings {
+  if (!value || typeof value.enabled !== "boolean" || typeof value.model !== "string" || !SEEDVR2_MODELS.includes(value.model) ||
+      typeof value.scale !== "number" || ![1.5, 2, 3, 4].includes(value.scale)) throw new Error("workflow_seedvr2_invalid");
+  return value;
+}
 export function validateWorkflowShift(value: unknown): number | null {
   if (value === null) return null;
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) throw new Error("workflow_shift_invalid");
@@ -16,7 +23,7 @@ export function workerLoraOptions(info: any): string[] {
   if (!Array.isArray(options) || options.length > 10000 || options.some(name => typeof name !== "string" || name.length > 512 || /[\x00-\x1f\x7f]/.test(name))) throw new Error("workflow_lora_inventory_invalid");
   return options;
 }
-export function workflowFromInventory(info: Record<string, any>, lora: WorkflowLora = { name: "", weight: 1 }, shift: number | null = null) {
+export function workflowFromInventory(info: Record<string, any>, lora: WorkflowLora = { name: "", weight: 1 }, shift: number | null = null, seedvr2?: SeedVR2Settings) {
   lora = validateWorkflowLora(lora);
   shift = validateWorkflowShift(shift);
   const choices = (node: string, field: string): string[] => {
@@ -25,17 +32,18 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
     return values;
   };
   const checkpoints = choices("UNETLoader", "unet_name");
+  const baseCheckpoints = checkpoints.filter(name => !/^seedvr2_/i.test(name));
   const encoders = choices("CLIPLoader", "clip_name");
   const vaes = choices("VAELoader", "vae_name");
-  if (checkpoints.length !== 1) throw new Error("workflow_model_ambiguous");
+  if (baseCheckpoints.length !== 1) throw new Error("workflow_model_ambiguous");
   const anima = encoders.includes("qwen_3_06b_base.safetensors") && vaes.includes("qwen_image_vae.safetensors");
   const moss = encoders.includes("qwen3.5_9b_w4a8_gptq.safetensors") && vaes.includes("flux2-vae_small.safetensors");
   if (anima === moss) throw new Error("workflow_family_ambiguous");
   if (anima && shift !== null) throw new Error("workflow_shift_moss_only");
-  const turbo = anima && /turbo/i.test(checkpoints[0]);
+  const turbo = anima && /turbo/i.test(baseCheckpoints[0]);
   const prefix = anima ? "anima" : "moss";
   const graph: Record<string, any> = {
-    "1": { class_type: "UNETLoader", inputs: { unet_name: checkpoints[0], weight_dtype: "default" } },
+    "1": { class_type: "UNETLoader", inputs: { unet_name: baseCheckpoints[0], weight_dtype: "default" } },
     "2": { class_type: "CLIPLoader", inputs: { clip_name: anima ? "qwen_3_06b_base.safetensors" : "qwen3.5_9b_w4a8_gptq.safetensors", type: anima ? "stable_diffusion" : "moss_image", device: "default" } },
     "3": { class_type: "VAELoader", inputs: { vae_name: anima ? "qwen_image_vae.safetensors" : "flux2-vae_small.safetensors" } },
     "4": { class_type: "CLIPTextEncode", inputs: { clip: ["2", 0], text: "a masterpiece illustration" } },
@@ -56,6 +64,24 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
     if (!info.ModelSamplingAuraFlow) throw new Error("workflow_shift_node_missing");
     graph["101"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: graph["7"].inputs.model, shift } };
     graph["7"].inputs.model = ["101", 0];
+  }
+  if (seedvr2?.enabled) {
+    validateSeedVR2Settings(seedvr2);
+    const requiredNodes = ["ImageScaleBy", "SeedVR2Preprocess", "SeedVR2Conditioning", "VAEEncode", "VAEDecode", "SeedVR2PostProcessing"];
+    if (requiredNodes.some(node => !info[node])) throw new Error("workflow_seedvr2_nodes_missing");
+    const unets = choices("UNETLoader", "unet_name");
+    const vaeNames = choices("VAELoader", "vae_name");
+    if (!unets.includes(seedvr2.model) || !vaeNames.includes("seedvr2_ema_vae_fp16.safetensors")) throw new Error("workflow_seedvr2_model_missing");
+    graph["200"] = { class_type: "ImageScaleBy", inputs: { image: ["8", 0], upscale_method: "lanczos", scale_by: seedvr2.scale } };
+    graph["201"] = { class_type: "SeedVR2Preprocess", inputs: { resized_images: ["200", 0] } };
+    graph["202"] = { class_type: "VAELoader", inputs: { vae_name: "seedvr2_ema_vae_fp16.safetensors" } };
+    graph["203"] = { class_type: "UNETLoader", inputs: { unet_name: seedvr2.model, weight_dtype: "default" } };
+    graph["204"] = { class_type: "VAEEncode", inputs: { pixels: ["201", 0], vae: ["202", 0] } };
+    graph["205"] = { class_type: "SeedVR2Conditioning", inputs: { model: ["203", 0], vae_conditioning: ["204", 0] } };
+    graph["206"] = { class_type: "KSampler", inputs: { model: ["203", 0], seed: graph["7"].inputs.seed, steps: 1, cfg: 1, sampler_name: "euler", scheduler: "simple", positive: ["205", 0], negative: ["205", 1], latent_image: ["204", 0], denoise: 1 } };
+    graph["207"] = { class_type: "VAEDecode", inputs: { samples: ["206", 0], vae: ["202", 0] } };
+    graph["208"] = { class_type: "SeedVR2PostProcessing", inputs: { images: ["207", 0], original_resized_images: ["200", 0], color_correction_method: "lab" } };
+    graph["9"].inputs.images = ["208", 0];
   }
   return graph;
 }
