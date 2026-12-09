@@ -450,6 +450,48 @@ describe("start / status / stop", () => {
     }
   });
 
+  test("gateway restart resumes the saved Jupyter kernel for its adopted runtime", async () => {
+    const file = join(tmpdir(), `rgm-kernel-${crypto.randomUUID()}.json`);
+    const port = PORT_BASE + 18;
+    const nextPort = PORT_BASE + 19;
+    const extraEnv = {
+      GATEWAY_BOOTSTRAP: "1", GATEWAY_BOOTSTRAP_PYTHON: process.execPath,
+      GATEWAY_BOOTSTRAP_SCRIPT: "tests/mock-colab/bootstrap-worker.ts",
+      MOCK_BOOTSTRAP_URL: `http://127.0.0.1:${MOCK_PORT}`,
+      GATEWAY_UPSTREAM_ALLOW_HTTP: "1", GATEWAY_UPSTREAM_ALLOW: ".0.0.1",
+      RUNTIME_INTENT_FILE: file,
+    };
+    let gateway = spawnGateway(port, COLAB_PORT, `http://127.0.0.1:${MOCK_PORT}`, extraEnv);
+    let url = `http://127.0.0.1:${port}`;
+    try {
+      await waitFor(async () => (await fetch(`${url}/system_stats`)).ok);
+      await ensureCreds(url);
+      const workbook = await bundledWorkbook();
+      const response = await fetch(`${url}/gateway/v1/runtime/bootstrap`, {
+        method: "POST", headers: { ...auth, "Content-Type": "application/json" },
+        body: JSON.stringify({ allocate: {}, ts_authkey: "key", basic_user: "lumiverse", basic_pass: "test-secret", state: {}, workbook }),
+      });
+      expect(response.status).toBe(202);
+      await waitFor(async () => (await (await fetch(`${url}/gateway/v1/runtime/bootstrap`, { headers: auth })).json()).status === "finished");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ name: expect.stringMatching(/^runtimes\/rgm-gw-/), kernelId: "mock-kernel" });
+
+      gateway.kill("SIGKILL");
+      await gateway.exited;
+      gateway = spawnGateway(nextPort, COLAB_PORT, `http://127.0.0.1:${MOCK_PORT}`, extraEnv);
+      url = `http://127.0.0.1:${nextPort}`;
+      await waitFor(async () => (await fetch(`${url}/system_stats`)).ok);
+      await ensureCreds(url);
+      const status = await (await fetch(`${url}/gateway/v1/runtime`, { headers: auth })).json() as any;
+      expect(status.state).toBe("ready");
+      expect(["connecting", "reconnecting"]).toContain(status.jupyter);
+    } finally {
+      await fetch(`${url}/gateway/v1/runtime?force=1`, { method: "DELETE", headers: auth }).catch(() => {});
+      gateway.kill("SIGKILL");
+      try { unlinkSync(file); } catch {}
+      try { unlinkSync(`${file}.diagnostics.jsonl`); } catch {}
+    }
+  });
+
   test("a second gateway reconciles before start instead of allocating again", async () => {
     await ensureCreds(base());
     const first = await (await fetch(`${base()}/gateway/v1/runtime`, { method: "POST", headers: auth })).json();

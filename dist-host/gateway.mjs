@@ -708,11 +708,14 @@ async function reconcile() {
   }
   if (mine.length > 0) {
     const r = mine[0];
+    let savedKernelId;
     if (INTENT_FILE) {
       try {
         const intent = JSON.parse(await readFile(INTENT_FILE, "utf8"));
         if (intent.name !== r.name)
           throw new Error("mismatch");
+        if (typeof intent.kernelId === "string" && /^[a-zA-Z0-9-]{1,100}$/.test(intent.kernelId))
+          savedKernelId = intent.kernelId;
       } catch {
         throw new HttpError(409, "ownership_unverified", "Runtime does not match the persistent allocation intent");
       }
@@ -722,10 +725,35 @@ async function reconcile() {
       url: r.connectionInfo?.url ?? "",
       spec: r.runtimeSpec ?? { variant: "VARIANT_GPU", accelerator: SPEC_ACCELERATOR, shape: `SHAPE_${SPEC_SHAPE}` },
       adoptedAt: new Date().toISOString(),
-      tokenExpireTime: r.connectionInfo?.expireTime ?? ""
+      tokenExpireTime: r.connectionInfo?.expireTime ?? "",
+      ...savedKernelId ? { kernelId: savedKernelId } : {}
     };
+    if (savedKernelId)
+      jupyter.start(savedKernelId);
     lastMonitorState = "";
     console.log(`[rgm-gateway] lifecycle: adopted existing runtime ${owned.name}`);
+  }
+}
+async function persistKernelId(name, kernelId) {
+  if (!INTENT_FILE)
+    return;
+  const raw = await readFile(INTENT_FILE, "utf8");
+  const intent = JSON.parse(raw);
+  if (intent?.name !== name)
+    throw new Error("allocation_intent_changed");
+  const tempPath = `${INTENT_FILE}.${crypto.randomUUID()}.tmp`;
+  const file = await open(tempPath, "wx", 384);
+  try {
+    await file.writeFile(JSON.stringify({ name, kernelId }));
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  try {
+    await rename(tempPath, INTENT_FILE);
+  } catch (error) {
+    await unlink(tempPath).catch(() => {});
+    throw error;
   }
 }
 async function startRuntime(req, fromBootstrap = false) {
@@ -1096,6 +1124,12 @@ async function bootstrapRuntime(req) {
       ...civitai ? { civitai } : {},
       ...Array.isArray(drive_files) && drive_files.length ? { drive: { token: await ensureAccessToken(), files: drive_files } } : {}
     });
+    owned.kernelId = result.kernelId;
+    try {
+      await persistKernelId(owned.name, result.kernelId);
+    } catch {
+      console.warn("[rgm-gateway] lifecycle: Jupyter resume checkpoint unavailable");
+    }
     jupyter.start(result.kernelId);
     const adopted = await handleControl(new Request("http://127.0.0.1/gateway/v1/upstream", {
       method: "PUT",

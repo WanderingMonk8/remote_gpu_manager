@@ -61,7 +61,7 @@ const BOOTSTRAP_ENABLED = process.env.GATEWAY_BOOTSTRAP === "1";
 const BOOTSTRAP_PYTHON = process.env.GATEWAY_BOOTSTRAP_PYTHON ?? "python3";
 const BOOTSTRAP_SCRIPT = process.env.GATEWAY_BOOTSTRAP_SCRIPT ?? "tools/colab-bootstrap-worker.py";
 // A dedicated persistent path lets allocation intent survive gateway restarts.
-// The file contains only an owned runtime name, never credentials.
+// The file contains only an owned runtime name and Jupyter kernel ID, never credentials.
 const INTENT_FILE = process.env.RUNTIME_INTENT_FILE ?? "";
 const COLAB_BASE = (process.env.COLAB_BASE ?? "https://colaboratory.googleapis.com").replace(/\/+$/, "");
 const OAUTH_TOKEN_URL = process.env.OAUTH_TOKEN_URL ?? "https://oauth2.googleapis.com/token";
@@ -437,6 +437,7 @@ interface OwnedRuntime {
   spec: { variant: string; accelerator: string; shape: string };
   adoptedAt: string;
   tokenExpireTime: string;
+  kernelId?: string;
 }
 let owned: OwnedRuntime | null = null;
 const jupyter = new JupyterConnection(async () => {
@@ -601,10 +602,12 @@ async function reconcile(): Promise<void> {
   }
   if (mine.length > 0) {
     const r = mine[0];
+    let savedKernelId: string | undefined;
     if (INTENT_FILE) {
       try {
         const intent = JSON.parse(await readFile(INTENT_FILE, "utf8"));
         if (intent.name !== r.name) throw new Error("mismatch");
+        if (typeof intent.kernelId === "string" && /^[a-zA-Z0-9-]{1,100}$/.test(intent.kernelId)) savedKernelId = intent.kernelId;
       } catch {
         throw new HttpError(409, "ownership_unverified", "Runtime does not match the persistent allocation intent");
       }
@@ -615,9 +618,34 @@ async function reconcile(): Promise<void> {
       spec: r.runtimeSpec ?? { variant: "VARIANT_GPU", accelerator: SPEC_ACCELERATOR, shape: `SHAPE_${SPEC_SHAPE}` },
       adoptedAt: new Date().toISOString(),
       tokenExpireTime: r.connectionInfo?.expireTime ?? "",
+      ...(savedKernelId ? { kernelId: savedKernelId } : {}),
     };
+    // The gateway may have restarted while Colab kept the runtime alive. Resume
+    // the notebook channel so Colab continues to see an attached Jupyter client.
+    if (savedKernelId) jupyter.start(savedKernelId);
     lastMonitorState = "";
     console.log(`[rgm-gateway] lifecycle: adopted existing runtime ${owned.name}`);
+  }
+}
+
+async function persistKernelId(name: string, kernelId: string): Promise<void> {
+  if (!INTENT_FILE) return;
+  const raw = await readFile(INTENT_FILE, "utf8");
+  const intent = JSON.parse(raw);
+  if (intent?.name !== name) throw new Error("allocation_intent_changed");
+  const tempPath = `${INTENT_FILE}.${crypto.randomUUID()}.tmp`;
+  const file = await open(tempPath, "wx", 0o600);
+  try {
+    await file.writeFile(JSON.stringify({ name, kernelId }));
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+  try {
+    await rename(tempPath, INTENT_FILE);
+  } catch (error) {
+    await unlink(tempPath).catch(() => {});
+    throw error;
   }
 }
 
@@ -954,6 +982,9 @@ async function bootstrapRuntime(req: Request): Promise<Response> {
       ...(Array.isArray(drive_files) && drive_files.length
         ? { drive: { token: await ensureAccessToken(), files: drive_files } } : {}),
     });
+    owned.kernelId = result.kernelId;
+    try { await persistKernelId(owned.name, result.kernelId); }
+    catch { console.warn("[rgm-gateway] lifecycle: Jupyter resume checkpoint unavailable"); }
     jupyter.start(result.kernelId);
     // Reuse the same URL allowlist and credential validation as manual adoption.
     const adopted = await handleControl(new Request("http://127.0.0.1/gateway/v1/upstream", {
