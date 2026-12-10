@@ -822,7 +822,7 @@ export function setup(ctx: SpindleFrontendContext) {
         civitai_selection_required: "Select and save a compatible Civitai checkpoint before starting Colab.",
         gateway_model_cache_update_required: "The gateway must be updated before starting this model. No runtime was allocated.",
         gateway_workbook_update_required: "The gateway must support extension-supplied workbooks before Colab can start. No runtime was allocated.",
-        gateway_lora_update_required: "The Space gateway must be updated before the saved Civitai token can be used for LoRA downloads. No runtime was allocated.",
+        gateway_lora_update_required: "The gateway must be updated before the saved Civitai token can be used for LoRA downloads. No runtime was allocated.",
       };
       if (payload.action === "automation_start" && payload.error === "bootstrap_result_pending") {
         automationStatus.dataset.tone = "unknown";

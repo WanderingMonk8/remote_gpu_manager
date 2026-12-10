@@ -1,10 +1,12 @@
-# Colab automation: what's proven, and what it would take
+# Colab automation: historical roadmap
 
-**Status:** implementation resumed locally at the owner's request. The controller,
-enclave-backed controls, Drive Picker/cache path and idle-stop safeguards have local
-tests; the integrated path has not yet been deployed or verified against a real Space
-and Colab runtime. Manual Colab start/stop remains the current operating mode. See
-[automation deployment](./automation-deployment.md) for setup and the remaining live gate.
+> Historical planning notes. The Hugging Face Space deployment assumptions and
+> outstanding gates below have been superseded. For the current phone/local-host
+> setup, see [Local Lumiverse deployment](./local-lumiverse-deployment.md) and
+> [Colab gateway operations](./colab-gateway-operations.md).
+
+The remaining sections preserve the original roadmap and are not current setup
+instructions.
 
 Related: [ADR-006](./adr-006-colab-runtime-lifecycle.md),
 [ADR-005](./adr-005-worker-endpoint-resolution.md), [lifecycle API](./lifecycle-api.md).

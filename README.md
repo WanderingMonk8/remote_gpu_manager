@@ -32,7 +32,7 @@ bun run gateway           # gateway on 127.0.0.1:8189 (needs GATEWAY_UPSTREAM, G
 
 ## Deploy / wire into Lumiverse
 
-See `docs/m1-warm-connectivity.md`. Do **not** point a production Lumiverse profile at an unauthenticated worker; the native ComfyUI provider cannot send auth headers — the gateway adds them server-side. Deployment to the live HF Space requires explicit owner approval.
+See [`docs/local-lumiverse-deployment.md`](docs/local-lumiverse-deployment.md) for the current phone/local-host setup and [`docs/colab-gateway-operations.md`](docs/colab-gateway-operations.md) for runtime operations. Do **not** point a production Lumiverse profile at an unauthenticated worker; the native ComfyUI provider cannot send auth headers — the gateway adds them server-side.
 
 ## Security
 

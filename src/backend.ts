@@ -82,11 +82,11 @@ function hintForStatus(status: number, body?: unknown): string | undefined {
   }
   switch (status) {
     case 401:
-      return "Worker is reachable but rejected the upstream credentials — check GATEWAY_BASIC_AUTH matches the notebook tunnel Basic Auth.";
+      return "Worker is reachable but rejected the upstream credentials — check the tunnel Basic Auth values saved under Automation credentials.";
     case 404:
-      return "HTTP 404 from the upstream host for the probe path — the host may not serve /system_stats (check the URL host & path), or the tunnel is an ngrok edge returning ERR_NGROK_3200 (tunnel offline). Not a token problem.";
+      return "HTTP 404 from the worker. Check that the active tunnel points to the ComfyUI worker and that it serves /system_stats.";
     case 502:
-      return "Gateway is up but its upstream fetch failed (network/DNS/TLS from inside the Space). See Space logs for '[rgm-gateway] upstream fetch failed'.";
+      return "Gateway is up but its upstream fetch failed (network/DNS/TLS from the Lumiverse host). See gateway host logs for '[rgm-gateway] upstream fetch failed'.";
     case 504:
       return "Upstream timed out — worker may be overloaded or the tunnel path is slow.";
     default:
@@ -272,7 +272,7 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
 
   if (payload?.type === "status") {
     const base = await getGatewayUrl();
-    let gateway: { ok: boolean; status: number; hint?: string } = { ok: false, status: 0, hint: "No response from the gateway — check Space logs for '[rgm-gateway]' and the extension's saved Gateway URL." };
+    let gateway: { ok: boolean; status: number; hint?: string } = { ok: false, status: 0, hint: "No response from the gateway — check the gateway host logs for '[rgm-gateway]' and the extension's saved Gateway URL." };
     let upstream: { ok: boolean; status: number; hint?: string; body?: unknown } = { ok: false, status: 0 };
     try {
       // Single allowlisted probe; any HTTP status means the gateway is up.
