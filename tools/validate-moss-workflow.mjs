@@ -16,6 +16,9 @@ const REQUIRED = {
   CLIPLoader: ["clip_name", "type"],
   VAELoader: ["vae_name"],
   CLIPTextEncode: ["clip", "text"],
+  LoadImage: ["image"],
+  ImageScale: ["image", "upscale_method", "width", "height", "crop"],
+  VAEEncode: ["pixels", "vae"],
   KSampler: ["model", "positive", "negative", "latent_image", "seed", "steps", "cfg", "sampler_name", "scheduler", "denoise"],
   VAEDecode: ["samples", "vae"],
   SaveImage: ["images", "filename_prefix"],
@@ -46,16 +49,23 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
   }
 
   const ids = Object.keys(g);
-  for (const expected of ["1", "2", "3", "4", "5", "6", "7", "8", "9"]) {
+  const expectedNodes = file.includes("img2img") ? ["1", "2", "3", "4", "5", "7", "8", "9", "10", "11", "12"] : ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  for (const expected of expectedNodes) {
     if (!ids.includes(expected)) problems.push(`missing baseline node id ${expected}`);
   }
 
+  if (file.includes("img2img")) {
+    if (g["10"]?.class_type !== "LoadImage") problems.push("img2img template must expose a LoadImage reference input");
+    if (g["7"]?.inputs?.latent_image?.[0] !== "12") problems.push("img2img sampler must use the encoded reference image latent");
+    if (g["11"]?.class_type !== "ImageScale") problems.push("img2img template must resize the reference image");
+  }
+
   if (file.startsWith("moss")) {
-    if (g["6"]?.class_type !== "EmptyFlux2LatentImage") problems.push("moss template must use EmptyFlux2LatentImage");
+    if (!file.includes("img2img") && g["6"]?.class_type !== "EmptyFlux2LatentImage") problems.push("moss template must use EmptyFlux2LatentImage");
     if (g["2"]?.inputs?.type !== "moss_image") problems.push("moss template must use CLIPLoader type moss_image");
   }
   if (file.startsWith("anima")) {
-    if (g["6"]?.class_type !== "EmptyLatentImage") problems.push("anima template must use EmptyLatentImage");
+    if (!file.includes("img2img") && g["6"]?.class_type !== "EmptyLatentImage") problems.push("anima template must use EmptyLatentImage");
     if (g["2"]?.inputs?.type === "moss_image") problems.push("anima template must not use moss_image clip type");
   }
 

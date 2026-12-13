@@ -80,6 +80,11 @@ storage by the workbook; they are not automatically uploaded to Drive. Model
 preferences apply on the next worker start, while Lumiverse's generation
 workflow is configured separately. Use the extension's worker workflow
 download to create a starter workflow from the active worker's installed model.
+Choose the image-to-image download to include a `LoadImage` reference input,
+resize it to the selected dimensions, and encode it with the model's VAE. In
+Lumiverse's workflow setup, map **Initial / Reference image** to `LoadImage`
+`image`, and map width and height to `ImageScale`. The regular download remains
+text-to-image.
 
 SeedVR2 cache selection and upscale level are startup/workflow settings. Check
 the saved advanced settings before starting a new runtime; changes do not alter

@@ -135,8 +135,11 @@ export function setup(ctx: SpindleFrontendContext) {
         <button class="rgm-runtime-status" type="button">Check runtime</button>
         <button class="rgm-recover" type="button">Recover allocation</button>
       </div>
-      <button class="rgm-workflow-download" type="button">Download worker workflow</button>
-      <p class="rgm-workflow-download-status" role="status">Downloads a starter workflow for the worker's available model.</p>
+      <div class="rgm-actions">
+        <button class="rgm-workflow-download" type="button">Download text-to-image workflow</button>
+        <button class="rgm-workflow-img2img-download" type="button">Download image-to-image workflow</button>
+      </div>
+      <p class="rgm-workflow-download-status" role="status">The image-to-image workflow exposes the initial/reference image and resizes it to the selected dimensions.</p>
       <label>Idle shutdown
         <select class="rgm-idle"><option value="0">Disabled</option><option value="5">5 minutes</option><option value="10" selected>10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option></select>
       </label>
@@ -511,12 +514,14 @@ export function setup(ctx: SpindleFrontendContext) {
   });
   drawer.root.querySelector(".rgm-runtime-status")?.addEventListener("click", () => { send("automation_status"); });
   const workflowDownloadStatus = drawer.root.querySelector(".rgm-workflow-download-status") as HTMLParagraphElement;
-  drawer.root.querySelector(".rgm-workflow-download")?.addEventListener("click", () => {
+  const requestWorkflowDownload = (imageToImage: boolean) => {
     if (!workflowLoraSaved) { workflowDownloadStatus.textContent = "Wait for the LoRA setting to save or correct its value."; return; }
     if (!workflowShiftSaved) { workflowDownloadStatus.textContent = "Wait for the shift setting to save or correct its value."; return; }
-    workflowDownloadStatus.textContent = "Checking the worker's model...";
-    send("automation_workflow_download");
-  });
+    workflowDownloadStatus.textContent = imageToImage ? "Preparing an image-to-image workflow..." : "Preparing a text-to-image workflow...";
+    send("automation_workflow_download", { imageToImage });
+  };
+  drawer.root.querySelector(".rgm-workflow-download")?.addEventListener("click", () => requestWorkflowDownload(false));
+  drawer.root.querySelector(".rgm-workflow-img2img-download")?.addEventListener("click", () => requestWorkflowDownload(true));
   urlInput?.addEventListener("change", () => {
     if (urlInput.value.trim()) ctx.sendToBackend({ type: "set_gateway_url", url: urlInput.value.trim() });
   });
@@ -631,9 +636,11 @@ export function setup(ctx: SpindleFrontendContext) {
       if (payload.type === "automation_result" && payload.result?.workflow) {
         const blob = new Blob([JSON.stringify(payload.result.workflow, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
-        const link = document.createElement("a"); link.href = url; link.download = "worker-workflow-api.json"; link.click();
+        const link = document.createElement("a"); link.href = url; link.download = payload.result.imageToImage ? "worker-workflow-img2img-api.json" : "worker-workflow-api.json"; link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        workflowDownloadStatus.textContent = "Workflow downloaded. Import it into Lumiverse and set your generation values there.";
+        workflowDownloadStatus.textContent = payload.result.imageToImage
+          ? "Image-to-image workflow downloaded. Import it into Lumiverse, map Initial / Reference image to LoadImage image, and map Width / Height to ImageScale."
+          : "Text-to-image workflow downloaded. Import it into Lumiverse and set your generation values there.";
       } else {
         const messages: Record<string, string> = {
           workflow_worker_unreachable: "Worker unavailable. Start Colab and wait until it is ready.",
@@ -644,6 +651,7 @@ export function setup(ctx: SpindleFrontendContext) {
           workflow_lora_inventory_invalid: "Could not read the worker's LoRA inventory.",
           workflow_shift_moss_only: "Custom shift is available for MOSS workflows. Clear it to export an Anima workflow.",
           workflow_shift_node_missing: "The worker does not provide ModelSamplingAuraFlow. Update ComfyUI or clear the shift setting.",
+          workflow_img2img_nodes_missing: "The worker is missing LoadImage, ImageScale, or VAEEncode nodes required for image-to-image.",
         };
         workflowDownloadStatus.textContent = messages[payload.error] ?? "Could not create a workflow from this worker.";
       }

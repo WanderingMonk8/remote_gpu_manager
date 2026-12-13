@@ -214,15 +214,18 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
           const shift = await automation.getWorkflowShift(userId);
           const settings = await automation.getWorkbookSettings(userId);
           const seedvr2Enabled = settings.ENABLE_SEEDVR2_UPSCALE === true;
+          const imageToImage = payload.imageToImage === true;
           const seedvr2Nodes = seedvr2Enabled ? ["ImageScaleBy", "SeedVR2Preprocess", "SeedVR2Conditioning", "VAEEncode", "VAEDecode", "SeedVR2PostProcessing"] : [];
-          for (const node of ["UNETLoader", "CLIPLoader", "VAELoader", ...seedvr2Nodes, ...(lora.name ? ["LoraLoaderModelOnly"] : []), ...(shift !== null ? ["ModelSamplingAuraFlow"] : [])]) {
+          const imageNodes = imageToImage ? ["LoadImage", "ImageScale", "VAEEncode"] : [];
+          const nodes = new Set(["UNETLoader", "CLIPLoader", "VAELoader", ...seedvr2Nodes, ...imageNodes, ...(lora.name ? ["LoraLoaderModelOnly"] : []), ...(shift !== null ? ["ModelSamplingAuraFlow"] : [])]);
+          for (const node of nodes) {
             const response = await spindle.cors(`${DEFAULT_GATEWAY_URL}/object_info/${node}`, { method: "GET" });
             if (response.status !== 200) throw new Error("workflow_worker_unreachable");
             let data: any;
             try { data = JSON.parse(response.body); } catch { throw new Error("workflow_inventory_invalid"); }
             inventory[node] = data?.[node];
           }
-          result = { workflow: workflowFromInventory(inventory, lora, shift, { enabled: seedvr2Enabled, model: String(settings.SEEDVR2_MODEL), scale: Number(settings.SEEDVR2_SCALE) }) };
+          result = { workflow: workflowFromInventory(inventory, lora, shift, { enabled: seedvr2Enabled, model: String(settings.SEEDVR2_MODEL), scale: Number(settings.SEEDVR2_SCALE) }, imageToImage), imageToImage };
           break;
         }
         case "automation_workbook_info":

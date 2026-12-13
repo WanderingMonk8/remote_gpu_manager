@@ -15,7 +15,7 @@ tests/integration.test.ts                   # gateway + mock integration tests (
 tools/generate-moss-workflow.mjs            # emits workflows/*.json from the reference notebook graph
 tools/validate-moss-workflow.mjs            # structural validation of workflow templates
 tools/colab-eligibility-check.py            # read-only Colab eligibility probe (owner-run)
-workflows/                                  # verified-structure baseline API workflows
+workflows/                                  # text-to-image and image-to-image API workflows
 docs/                                       # ADRs, M0 report, M1 record
 Unified_MOSS_Anima_Colab_Studio_Tailscale_Final.ipynb   # automation worker notebook (Tailscale Funnel tunnel)
 ```

@@ -23,7 +23,7 @@ export function workerLoraOptions(info: any): string[] {
   if (!Array.isArray(options) || options.length > 10000 || options.some(name => typeof name !== "string" || name.length > 512 || /[\x00-\x1f\x7f]/.test(name))) throw new Error("workflow_lora_inventory_invalid");
   return options;
 }
-export function workflowFromInventory(info: Record<string, any>, lora: WorkflowLora = { name: "", weight: 1 }, shift: number | null = null, seedvr2?: SeedVR2Settings) {
+export function workflowFromInventory(info: Record<string, any>, lora: WorkflowLora = { name: "", weight: 1 }, shift: number | null = null, seedvr2?: SeedVR2Settings, imageToImage = false) {
   lora = validateWorkflowLora(lora);
   shift = validateWorkflowShift(shift);
   const choices = (node: string, field: string): string[] => {
@@ -53,6 +53,14 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
     "8": { class_type: "VAEDecode", inputs: { samples: ["7", 0], vae: ["3", 0] } },
     "9": { class_type: "SaveImage", inputs: { images: ["8", 0], filename_prefix: `${prefix}/image` } },
   };
+  if (imageToImage) {
+    if (!["LoadImage", "ImageScale", "VAEEncode"].every(node => info[node])) throw new Error("workflow_img2img_nodes_missing");
+    delete graph["6"];
+    graph["10"] = { class_type: "LoadImage", inputs: { image: "reference.png" } };
+    graph["11"] = { class_type: "ImageScale", inputs: { image: ["10", 0], upscale_method: "lanczos", width: 768, height: 768, crop: "disabled" } };
+    graph["12"] = { class_type: "VAEEncode", inputs: { pixels: ["11", 0], vae: ["3", 0] } };
+    graph["7"].inputs.latent_image = ["12", 0];
+  }
   if (lora.name) {
     if (!workerLoraOptions(info).includes(lora.name)) throw new Error("workflow_lora_missing");
     const normalized = lora.name.replace(/\\/g, "/");

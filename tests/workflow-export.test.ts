@@ -8,6 +8,24 @@ const inventory = (models: string[], encoder: string[], vae: string[]) => ({
 });
 
 describe("worker workflow export", () => {
+  test("exports an image-to-image graph with a mappable reference image for both families", () => {
+    const moss = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
+    for (const node of ["LoadImage", "ImageScale", "VAEEncode"]) moss[node] = {};
+    const mossGraph = workflowFromInventory(moss, undefined, null, undefined, true);
+    expect(mossGraph["10"]).toEqual({ class_type: "LoadImage", inputs: { image: "reference.png" } });
+    expect(mossGraph["11"].inputs).toMatchObject({ image: ["10", 0], width: 768, height: 768 });
+    expect(mossGraph["12"]).toEqual({ class_type: "VAEEncode", inputs: { pixels: ["11", 0], vae: ["3", 0] } });
+    expect(mossGraph["7"].inputs.latent_image).toEqual(["12", 0]);
+    expect(mossGraph["9"].inputs.images).toEqual(["8", 0]);
+
+    const anima = inventory(["Anima-2.9B-preview-v1.safetensors"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]);
+    for (const node of ["LoadImage", "ImageScale", "VAEEncode"]) anima[node] = {};
+    const animaGraph = workflowFromInventory(anima, undefined, null, undefined, true);
+    expect(animaGraph["2"].inputs.type).toBe("stable_diffusion");
+    expect(animaGraph["12"].inputs.vae).toEqual(["3", 0]);
+    expect(() => workflowFromInventory(inventory(["moss"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]), undefined, null, undefined, true)).toThrow("workflow_img2img_nodes_missing");
+  });
+
   test("uses the actual worker checkpoint and Anima components", () => {
     const graph = workflowFromInventory(inventory(["Anima-2.9B-preview-v1.safetensors"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]));
     expect(graph["1"].inputs.unet_name).toBe("Anima-2.9B-preview-v1.safetensors");

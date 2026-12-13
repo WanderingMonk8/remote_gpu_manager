@@ -6,8 +6,10 @@
  * through workflow field mappings at generation time.
  *
  * Outputs:
- *   workflows/moss-api.json          MOSS SFT INT8 (default)
- *   workflows/anima-turbo-v1.1-api.json
+ *   workflows/moss-api.json                         MOSS SFT INT8 text-to-image
+ *   workflows/moss-img2img-api.json                 MOSS SFT INT8 image-to-image
+ *   workflows/anima-turbo-v1.1-api.json             Anima Turbo text-to-image
+ *   workflows/anima-turbo-v1.1-img2img-api.json     Anima Turbo image-to-image
  *
  * NOT yet verified against a live ComfyUI. Requires a warm MOSS+Anima worker
  * (or the mock, which only checks structure). See docs/m1-warm-connectivity.md.
@@ -38,6 +40,7 @@ function build({
   sampler = "er_sde",
   scheduler = "simple",
   prefix,
+  imageToImage = false,
 }) {
   const g = {};
   const m = node(g, 1, "UNETLoader", { unet_name: unet, weight_dtype: "default" });
@@ -45,7 +48,13 @@ function build({
   const v = node(g, 3, "VAELoader", { vae_name: vae });
   const pos = node(g, 4, "CLIPTextEncode", { clip, text: "a masterpiece illustration" });
   const neg = node(g, 5, "CLIPTextEncode", { clip, text: "worst quality, low quality, blurry, watermark" });
-  const lat = node(g, 6, latent, { width, height, batch_size: 1 });
+  let lat = node(g, 6, latent, { width, height, batch_size: 1 });
+  if (imageToImage) {
+    delete g["6"];
+    const reference = node(g, 10, "LoadImage", { image: "reference.png" });
+    const scaled = node(g, 11, "ImageScale", { image: reference, upscale_method: "lanczos", width, height, crop: "disabled" });
+    lat = node(g, 12, "VAEEncode", { pixels: scaled, vae: v });
+  }
   const sampled = node(g, 7, "KSampler", {
     model: m,
     positive: pos,
@@ -87,6 +96,32 @@ const templates = {
     steps: 10,
     cfg: 1.0,
     prefix: "anima/image",
+  }),
+  "moss-img2img-api.json": build({
+    unet: "moss_image_sft_int8_convrot.safetensors",
+    clipName: "qwen3.5_9b_w4a8_gptq.safetensors",
+    clipType: "moss_image",
+    vae: "flux2-vae_small.safetensors",
+    latent: "EmptyFlux2LatentImage",
+    width: 768,
+    height: 768,
+    steps: 25,
+    cfg: 2.5,
+    prefix: "moss/image",
+    imageToImage: true,
+  }),
+  "anima-turbo-v1.1-img2img-api.json": build({
+    unet: "anima-turbo-v1.1.safetensors",
+    clipName: "qwen_3_06b_base.safetensors",
+    clipType: "stable_diffusion",
+    vae: "qwen_image_vae.safetensors",
+    latent: "EmptyLatentImage",
+    width: 768,
+    height: 768,
+    steps: 10,
+    cfg: 1.0,
+    prefix: "anima/image",
+    imageToImage: true,
   }),
 };
 
