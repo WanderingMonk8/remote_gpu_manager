@@ -323,6 +323,27 @@ describe("automation controller", () => {
     expect((await controller.driveStatus("other")).saved).toBe(false);
   });
 
+  test("clears stale Drive cache selections", async () => {
+    const entries = new Map<string, string>();
+    const calls: Array<{ path: string; body: any }> = [];
+    const controller = new AutomationController({
+      async get(key, user) { return entries.get(`${user}:${key}`) ?? null; },
+      async put(key, value, user) { entries.set(`${user}:${key}`, value); },
+    }, async (path, _method, _token, body) => {
+      calls.push({ path, body });
+      return path.endsWith("/bootstrap") && body === undefined
+        ? { status: "idle", workbook_transfer: 1, bootstrap_allocation: 1, model_cache: 3 } : {};
+    });
+    await controller.save("owner", secrets);
+    await controller.saveWorkbookSettings("owner", { MODEL_CHOICE: "Anima Turbo v1.2" });
+    await controller.saveDriveFiles("owner", [{ id: "old", name: "anima-turbo-v1.2.safetensors" }]);
+    await controller.clearDriveFiles("owner");
+    expect(await controller.driveStatus("owner")).toEqual({ saved: false, missing: requiredModelFiles("Anima Turbo v1.2"), savedNames: [] });
+    await controller.start("owner");
+    const request = calls.find(call => call.path.endsWith("/bootstrap") && call.body !== undefined)?.body;
+    expect(request.drive_files).toEqual([]);
+  });
+
   test("identifies missing fields and preserves saved credentials on partial updates", async () => {
     const entries = new Map<string, string>();
     const controller = new AutomationController({

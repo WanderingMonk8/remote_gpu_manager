@@ -162,6 +162,9 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
         case "automation_save_drive":
           result = await automation.saveDriveFiles(userId, payload.files);
           break;
+        case "automation_clear_drive":
+          result = await automation.clearDriveFiles(userId);
+          break;
         case "automation_picker_config_save":
           await automation.savePickerConfig(userId, payload.config);
           result = { saved: true };

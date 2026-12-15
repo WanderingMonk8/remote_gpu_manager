@@ -283,6 +283,12 @@ export class AutomationController {
     return { saved: true, complete: missing.length === 0, missing };
   }
 
+  async clearDriveFiles(user: string): Promise<{ saved: false }> {
+    if (!user) throw new Error("user_required");
+    await this.store.put(DRIVE, "[]", user);
+    return { saved: false };
+  }
+
   async credentialsStatus(user: string): Promise<{ saved: boolean }> {
     if (!user) throw new Error("user_required");
     const saved = await this.store.get(SECRETS, user);

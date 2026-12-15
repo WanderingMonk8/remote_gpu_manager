@@ -86,6 +86,7 @@ export function setup(ctx: SpindleFrontendContext) {
         <p>Choose existing files by their exact filenames. Saved files are checked before Colab starts; missing files are downloaded.</p>
         <div class="rgm-cache-files" role="status"></div>
         <button class="rgm-picker" type="button">Select cache files</button>
+        <button class="rgm-clear-drive" type="button">Clear saved cache selection</button>
         <p class="rgm-drive-status" role="status">No selection made in this session.</p>
       </details>
       <details><summary>Advanced workbook startup settings</summary>
@@ -486,6 +487,10 @@ export function setup(ctx: SpindleFrontendContext) {
       if (driveStatus) driveStatus.textContent = "File selection did not complete. Please try again.";
     }
   });
+  drawer.root.querySelector(".rgm-clear-drive")?.addEventListener("click", () => {
+    if (driveStatus) driveStatus.textContent = "Clearing saved cache selection…";
+    send("automation_clear_drive");
+  });
   gpuSelect.addEventListener("change", () => {
     gpuDirty = true;
     const [accelerator, shape] = gpuSelect.value.split("|");
@@ -800,6 +805,12 @@ export function setup(ctx: SpindleFrontendContext) {
         else if (payload.result?.saved) driveStatus.textContent = `Not cached in Drive; will download on startup: ${payload.result.missing.join(", ")}.`;
         else driveStatus.textContent = "No cache files are saved yet. Required files will download on startup.";
       }
+      return;
+    }
+    if (payload?.action === "automation_clear_drive" && payload.type === "automation_result") {
+      savedCacheNames = new Set();
+      renderCacheFiles();
+      if (driveStatus) driveStatus.textContent = "Saved cache selection cleared. Required files will download on startup.";
       return;
     }
     if (payload?.action === "automation_picker_config_get") {
