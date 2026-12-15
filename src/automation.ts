@@ -47,7 +47,7 @@ export function validGpuPreference(choice: any): choice is GpuPreference {
 const DEFAULT_FILES = ["moss_image_sft_int8_convrot.safetensors", "qwen3.5_9b_w4a8_gptq.safetensors", "flux2-vae_small.safetensors"];
 const MODEL_FILES = new Set([...DEFAULT_FILES, "moss_image_base_int8_convrot.safetensors", "moss_image_base_bf16.safetensors", "moss_image_sft_bf16.safetensors", "Anima-2.9B-preview-v1.safetensors", "Anima-2.9B-preview-v1_int8_convrot.safetensors", "qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors",
   "seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors", "seedvr2_ema_vae_fp16.safetensors",
-  ...["base-v1.0", "turbo-v1.0", "turbo-v1.1", "aesthetic-v1.0", "aesthetic-v1.0b", "aesthetic-v1.1", "preview", "preview2", "preview3-base"].map(name => `anima-${name}.safetensors`)]);
+  ...["base-v1.0", "turbo-v1.0", "turbo-v1.1", "turbo-v1.2", "turbo-v1.2b", "aesthetic-v1.0", "aesthetic-v1.0b", "aesthetic-v1.1", "preview", "preview2", "preview3-base"].map(name => `anima-${name}.safetensors`)]);
 
 export function driveSelectionIssue(files: DriveFile[]): string | null {
   if (!Array.isArray(files) || files.length === 0) return "drive_selection_empty";

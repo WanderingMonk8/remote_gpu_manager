@@ -22,7 +22,7 @@ FILES = {
     "seedvr2_ema_vae_fp16.safetensors": "vae",
     **{f"anima-{name}.safetensors": "diffusion_models" for name in (
         "base-v1.0", "turbo-v1.0", "turbo-v1.1", "aesthetic-v1.0",
-        "aesthetic-v1.0b", "aesthetic-v1.1", "preview", "preview2", "preview3-base")},
+        "turbo-v1.2", "turbo-v1.2b", "aesthetic-v1.0b", "aesthetic-v1.1", "preview", "preview2", "preview3-base")},
 }
 
 
@@ -36,6 +36,7 @@ MODELS = {
     **{label: (f"anima-{name}.safetensors", "qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors") for label, name in {
         "Anima Preview": "preview", "Anima Preview 2": "preview2", "Anima Preview 3 Base": "preview3-base",
         "Anima Base v1.0": "base-v1.0", "Anima Turbo v1.0": "turbo-v1.0", "Anima Turbo v1.1": "turbo-v1.1",
+        "Anima Turbo v1.2": "turbo-v1.2", "Anima Turbo v1.2b": "turbo-v1.2b",
         "Anima Aesthetic v1.0": "aesthetic-v1.0", "Anima Aesthetic v1.0b": "aesthetic-v1.0b", "Anima Aesthetic v1.1": "aesthetic-v1.1"}.items()},
 }
 

@@ -54,6 +54,16 @@ class DriveCacheTests(unittest.TestCase):
                 self.assertEqual((profile["checkpoint"], profile["encoder"], profile["vae"]), required)
                 self.assertTrue(set(required).issubset(drive.FILES))
 
+    def test_anima_turbo_12_variants_have_separate_supported_checkpoints(self):
+        expected = {
+            "Anima Turbo v1.2": "anima-turbo-v1.2.safetensors",
+            "Anima Turbo v1.2b": "anima-turbo-v1.2b.safetensors",
+        }
+        for model, checkpoint in expected.items():
+            with self.subTest(model=model):
+                self.assertIn(checkpoint, drive.FILES)
+                self.assertEqual(drive.MODELS[model], (checkpoint, "qwen_3_06b_base.safetensors", "qwen_image_vae.safetensors"))
+
     def test_seedvr2_cache_selection_is_conditional_and_whitelisted(self):
         selected = [{"id": "seed", "name": "seedvr2_3b_fp8_e4m3fn.safetensors"}, {"id": "vae", "name": "seedvr2_ema_vae_fp16.safetensors"}]
         self.assertTrue(drive.build_restore_cell("token", selected, "MOSS SFT INT8", seedvr2_enabled=True, seedvr2_model=selected[0]["name"]))

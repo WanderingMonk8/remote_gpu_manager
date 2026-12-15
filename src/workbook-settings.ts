@@ -1,6 +1,6 @@
 /** Supported noninteractive workbook startup preferences. */
 export const workbookSettings = [
-  { key: "MODEL_CHOICE", label: "Model for next startup", type: "select", default: "MOSS SFT INT8", options: ["Custom Civitai", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8", "Anima Aesthetic v1.0", "Anima Aesthetic v1.0b", "Anima Aesthetic v1.1", "Anima Base v1.0", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima Turbo v1.0", "Anima Turbo v1.1", "MOSS Base BF16", "MOSS Base INT8", "MOSS SFT BF16", "MOSS SFT INT8"] },
+  { key: "MODEL_CHOICE", label: "Model for next startup", type: "select", default: "MOSS SFT INT8", options: ["Custom Civitai", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8", "Anima Aesthetic v1.0", "Anima Aesthetic v1.0b", "Anima Aesthetic v1.1", "Anima Base v1.0", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima Turbo v1.0", "Anima Turbo v1.1", "Anima Turbo v1.2", "Anima Turbo v1.2b", "MOSS Base BF16", "MOSS Base INT8", "MOSS SFT BF16", "MOSS SFT INT8"] },
   { key: "ENABLE_SEEDVR2_UPSCALE", label: "Upscale every generated image with SeedVR2", type: "boolean", default: false, section: "SeedVR2 upscaling" },
   { key: "SEEDVR2_MODEL", label: "SeedVR2 3B cache file", type: "select", default: "seedvr2_3b_int8_convrot.safetensors", options: ["seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors"], section: "SeedVR2 upscaling" },
   { key: "SEEDVR2_SCALE", label: "Upscale level", type: "select", default: "2", options: ["1.5", "2", "3", "4"], section: "SeedVR2 upscaling" },
@@ -52,7 +52,7 @@ export function requiredModelFiles(model: string): string[] {
     "Anima Preview": "anima-preview.safetensors", "Anima Preview 2": "anima-preview2.safetensors",
     "Anima Preview 3 Base": "anima-preview3-base.safetensors", "Anima 2.9B Preview BF16": "Anima-2.9B-preview-v1.safetensors",
     "Anima 2.9B Preview INT8": "Anima-2.9B-preview-v1_int8_convrot.safetensors",
-    "Anima Turbo v1.1": "anima-turbo-v1.1.safetensors", "Anima Aesthetic v1.1": "anima-aesthetic-v1.1.safetensors",
+    "Anima Turbo v1.1": "anima-turbo-v1.1.safetensors", "Anima Turbo v1.2": "anima-turbo-v1.2.safetensors", "Anima Turbo v1.2b": "anima-turbo-v1.2b.safetensors", "Anima Aesthetic v1.1": "anima-aesthetic-v1.1.safetensors",
     "Anima Base v1.0": "anima-base-v1.0.safetensors", "Anima Turbo v1.0": "anima-turbo-v1.0.safetensors",
     "Anima Aesthetic v1.0": "anima-aesthetic-v1.0.safetensors", "Anima Aesthetic v1.0b": "anima-aesthetic-v1.0b.safetensors",
   };
@@ -62,5 +62,5 @@ export function requiredModelFiles(model: string): string[] {
 
 /** Gateway v3 knows the expanded model catalog. */
 export function requiredModelCacheVersion(model: string): number {
-  return model === "Custom Civitai" ? 4 : ["MOSS SFT BF16", "MOSS Base BF16", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8"].includes(model) ? 3 : model === "MOSS SFT INT8" ? 1 : 2;
+  return model === "Custom Civitai" ? 4 : ["MOSS SFT BF16", "MOSS Base BF16", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8", "Anima Turbo v1.2", "Anima Turbo v1.2b"].includes(model) ? 3 : model === "MOSS SFT INT8" ? 1 : 2;
 }

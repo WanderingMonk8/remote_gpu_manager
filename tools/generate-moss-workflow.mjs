@@ -10,6 +10,10 @@
  *   workflows/moss-img2img-api.json                 MOSS SFT INT8 image-to-image
  *   workflows/anima-turbo-v1.1-api.json             Anima Turbo text-to-image
  *   workflows/anima-turbo-v1.1-img2img-api.json     Anima Turbo image-to-image
+ *   workflows/anima-turbo-v1.2-api.json             Anima Turbo 1.2 text-to-image
+ *   workflows/anima-turbo-v1.2-img2img-api.json     Anima Turbo 1.2 image-to-image
+ *   workflows/anima-turbo-v1.2b-api.json            Anima Turbo 1.2b text-to-image
+ *   workflows/anima-turbo-v1.2b-img2img-api.json    Anima Turbo 1.2b image-to-image
  *
  * NOT yet verified against a live ComfyUI. Requires a warm MOSS+Anima worker
  * (or the mock, which only checks structure). See docs/m1-warm-connectivity.md.
@@ -112,6 +116,56 @@ const templates = {
   }),
   "anima-turbo-v1.1-img2img-api.json": build({
     unet: "anima-turbo-v1.1.safetensors",
+    clipName: "qwen_3_06b_base.safetensors",
+    clipType: "stable_diffusion",
+    vae: "qwen_image_vae.safetensors",
+    latent: "EmptyLatentImage",
+    width: 768,
+    height: 768,
+    steps: 10,
+    cfg: 1.0,
+    prefix: "anima/image",
+    imageToImage: true,
+  }),
+  "anima-turbo-v1.2-api.json": build({
+    unet: "anima-turbo-v1.2.safetensors",
+    clipName: "qwen_3_06b_base.safetensors",
+    clipType: "stable_diffusion",
+    vae: "qwen_image_vae.safetensors",
+    latent: "EmptyLatentImage",
+    width: 768,
+    height: 768,
+    steps: 10,
+    cfg: 1.0,
+    prefix: "anima/image",
+  }),
+  "anima-turbo-v1.2-img2img-api.json": build({
+    unet: "anima-turbo-v1.2.safetensors",
+    clipName: "qwen_3_06b_base.safetensors",
+    clipType: "stable_diffusion",
+    vae: "qwen_image_vae.safetensors",
+    latent: "EmptyLatentImage",
+    width: 768,
+    height: 768,
+    steps: 10,
+    cfg: 1.0,
+    prefix: "anima/image",
+    imageToImage: true,
+  }),
+  "anima-turbo-v1.2b-api.json": build({
+    unet: "anima-turbo-v1.2b.safetensors",
+    clipName: "qwen_3_06b_base.safetensors",
+    clipType: "stable_diffusion",
+    vae: "qwen_image_vae.safetensors",
+    latent: "EmptyLatentImage",
+    width: 768,
+    height: 768,
+    steps: 10,
+    cfg: 1.0,
+    prefix: "anima/image",
+  }),
+  "anima-turbo-v1.2b-img2img-api.json": build({
+    unet: "anima-turbo-v1.2b.safetensors",
     clipName: "qwen_3_06b_base.safetensors",
     clipType: "stable_diffusion",
     vae: "qwen_image_vae.safetensors",

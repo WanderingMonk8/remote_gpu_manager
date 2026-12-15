@@ -71,7 +71,7 @@ describe("automation controller", () => {
     expect(await controller.getLoraFailures("another-user")).toBeNull();
   });
   test("new model choices map to supported cache files and require gateway v3", () => {
-    const models = ["MOSS SFT BF16", "MOSS Base BF16", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8"];
+    const models = ["MOSS SFT BF16", "MOSS Base BF16", "Anima Preview", "Anima Preview 2", "Anima Preview 3 Base", "Anima 2.9B Preview BF16", "Anima 2.9B Preview INT8", "Anima Turbo v1.2", "Anima Turbo v1.2b"];
     const field = workbookSettings.find(field => field.key === "MODEL_CHOICE")!;
     for (const model of models) {
       expect((field.options as readonly string[])).toContain(model);
