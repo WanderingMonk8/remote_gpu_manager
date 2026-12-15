@@ -365,7 +365,7 @@ export class AutomationController {
     const raw = await this.store.get(LAST_STARTUP, user);
     if (!raw) return null;
     const result = JSON.parse(raw);
-    if (!result || typeof result.error !== "string" || !/^[a-z_]{1,80}$/.test(result.error) ||
+    if (!result || typeof result.error !== "string" || !/^[a-z0-9_]{1,80}$/.test(result.error) ||
         typeof result.at !== "string" || !Number.isFinite(Date.parse(result.at))) throw new Error("startup_record_invalid");
     return { error: result.error, at: result.at };
   }
@@ -376,7 +376,7 @@ export class AutomationController {
     if (job.status !== "finished") return { status: job.status };
     if (job.httpStatus !== 200 || !job.result?.ok) {
       // Clear only after capturing a nonsecret failure, permitting an explicit retry.
-      const error = typeof job.result?.error === "string" && /^[a-z_]{1,80}$/.test(job.result.error) ? job.result.error : "bootstrap_failed";
+      const error = typeof job.result?.error === "string" && /^[a-z0-9_]{1,80}$/.test(job.result.error) ? job.result.error : "bootstrap_failed";
       await this.store.put(LAST_STARTUP, JSON.stringify({ error, at: new Date().toISOString() }), user);
       await this.call("/gateway/v1/runtime/bootstrap", "DELETE", controlToken);
       return { status: "failed", error };
@@ -392,7 +392,7 @@ export class AutomationController {
     await this.call("/gateway/v1/runtime/bootstrap", "DELETE", controlToken);
     return { status: "finished", workerHealthy: job.result.workerHealthy === true,
       ...(Array.isArray(job.result.loraFailed) ? { loraFailed: job.result.loraFailed } : {}),
-      ...(typeof job.result.error === "string" && /^[a-z_]+$/.test(job.result.error) ? { error: job.result.error } : {}) };
+      ...(typeof job.result.error === "string" && /^[a-z0-9_]+$/.test(job.result.error) ? { error: job.result.error } : {}) };
   }
 
   async recover(user: string): Promise<any> {

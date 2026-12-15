@@ -23,7 +23,7 @@ import { upstreamErrorCode } from "./upstream-error";
 
 import { timingSafeEqual } from "node:crypto";
 import { appendFile, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { runBootstrap } from "./bootstrap";
+import { BootstrapError, runBootstrap } from "./bootstrap";
 import { JupyterConnection } from "./jupyter-connection";
 import { JobTracker } from "./job-tracker";
 
@@ -1013,6 +1013,7 @@ async function bootstrapRuntime(req: Request): Promise<Response> {
       { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     if (err instanceof HttpError) throw err;
+    if (err instanceof BootstrapError) return errJson(502, err.code);
     return errJson(502, "bootstrap_failed");
   } finally {
     provisioning = false;

@@ -341,41 +341,57 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
         time.sleep(5)
     print(f"[1] Jupyter API via {scheme} -> HTTP {status}")
     if scheme is None or status != 200:
+        if hooks is not None: hooks["failure"] = "jupyter_unavailable"
         verdict, detail = "NO_JUPYTER", f"HTTP {status} {err}"
         return 1
 
+    if hooks is not None: hooks["failure"] = "kernel_create_failed"
     req = urllib.request.Request(
         f"https://{host}/api/kernels",
         data=json.dumps({"name": "python3"}).encode(),
         method="POST",
         headers={"Content-Type": "application/json", "X-Colab-Runtime-Proxy-Token": ptoken},
     )
-    with urllib.request.urlopen(req, timeout=60) as r:
-        kernel_id = json.loads(r.read().decode())["id"]
+    if hooks is not None: hooks["failure"] = "kernel_create_failed"
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            kernel_id = json.loads(r.read().decode())["id"]
+    except Exception:
+        if hooks is not None: hooks["failure"] = "kernel_create_failed"
+        raise
     if hooks is not None:
         hooks["kernel_id"] = kernel_id
+        hooks["failure"] = "kernel_connect_failed"
     print(f"[2] kernel {kernel_id}")
     if not probe.wait_for_kernel(host, ptoken, scheme, kernel_id):
         print("    kernel did not report idle; continuing")
 
-    ws, session_id = probe.ws_connect(host, ptoken, scheme, kernel_id)
+    try:
+        ws, session_id = probe.ws_connect(host, ptoken, scheme, kernel_id)
+    except Exception:
+        if hooks is not None: hooks["failure"] = "kernel_connect_failed"
+        raise
     ws.settimeout(args.timeout)
 
     print("[3] environment")
     ok, st, _ = execute_live(ws, session_id, PREAMBLE, timeout=180)
     if not ok:
+        if hooks is not None: hooks["failure"] = "kernel_preamble_failed"
         verdict, detail = "PREAMBLE_FAILED", st
         return 1
     env_code, injected = env_preamble(hooks["credentials"]) if hooks else env_preamble()
     ok, st, _ = execute_live(ws, session_id, env_code, timeout=60)
     if not ok:
+        if hooks is not None: hooks["failure"] = "credential_injection_failed"
         verdict, detail = "ENV_FAILED", st
         return 1
     print(f"    injected: {', '.join(injected)}")
 
     if hooks is not None:
+        hooks["failure"] = "tailnet_state_restore_failed"
         state = hooks.get("state", {})
         if state and restore_state_data(ws, session_id, state) != len(state):
+            hooks["failure"] = "tailnet_state_restore_failed"
             raise RuntimeError("failed to restore Tailscale state")
     elif not args.no_state:
         restored = restore_state(ws, session_id, Path(args.state_dir))
@@ -391,6 +407,7 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
 
     for idx in indices:
         if idx == 6 and hooks is not None and hooks.get("drive"):
+            hooks["failure"] = "drive_cache_restore_failed"
             drive_spec = importlib.util.spec_from_file_location("drive_cache", HERE / "drive-cache.py")
             drive_module = importlib.util.module_from_spec(drive_spec)
             drive_spec.loader.exec_module(drive_module)
@@ -400,19 +417,24 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
             code = drive_module.build_restore_cell(drive["token"], drive["files"], model, hooks.get("civitai", {}).get("version", {}).get("family"), hooks.get("civitai"), seedvr2_enabled, seedvr2_model)
             ok, _, _ = execute_live(ws, session_id, code, timeout=args.timeout, echo=False)
             if not ok:
+                hooks["failure"] = "drive_cache_restore_failed"
                 raise RuntimeError("Drive cache restore failed")
         if idx == 6 and hooks is not None and hooks.get("civitai"):
+            hooks["failure"] = "civitai_cache_restore_failed"
             civitai_spec = importlib.util.spec_from_file_location("civitai_checkpoint", HERE / "civitai-checkpoint.py")
             civitai_module = importlib.util.module_from_spec(civitai_spec)
             civitai_spec.loader.exec_module(civitai_module)
             code = civitai_module.build_download_cell(hooks["civitai"])
             ok, _, _ = execute_live(ws, session_id, code, timeout=args.timeout, echo=False)
             if not ok:
+                hooks["failure"] = "civitai_cache_restore_failed"
                 raise RuntimeError("Civitai checkpoint restore failed")
         print(f"\n[5] cell {idx}")
+        if hooks is not None: hooks["failure"] = "notebook_cell_failed"
         ok, st, out = execute_live(ws, session_id, cells[idx], timeout=args.timeout)
         print(f"    -> {st}")
         if not ok:
+            if hooks is not None: hooks["failure"] = "notebook_cell_failed"
             verdict, detail = "CELL_FAILED", f"cell {idx}: {st}"
             return 1
         for pattern in (r"GATEWAY_UPSTREAM=(https?://\S+)", r"Tunnel online:\s*(https?://\S+)"):
@@ -458,12 +480,14 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
             print(f"    no images reported ({st_f})")
 
     print("\n[6] verifying ComfyUI")
+    if hooks is not None: hooks["failure"] = "comfyui_health_check_failed"
     ok, st, out = execute_live(ws, session_id, VERIFY, timeout=120)
     ws.close()
     if ok and "COMFY 200" in out:
         verdict = "COMFY_UP"
         detail = "cells ran; ComfyUI answered /system_stats"
     else:
+        if hooks is not None: hooks["failure"] = "comfyui_health_check_failed"
         verdict, detail = "VERIFY_FAILED", (out.strip() or st)
     if funnel:
         detail += f" | funnel {funnel}"

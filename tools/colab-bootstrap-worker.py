@@ -50,7 +50,7 @@ def main():
         if cells[4].count(marker) != 1:
             raise ValueError("notebook storage configuration changed")
         cells[4] = cells[4].replace(marker, "USE_DRIVE = False # automation: Drive API cache", 1)
-        hooks = {"credentials": credentials, "state": state}
+        hooks = {"credentials": credentials, "state": state, "failure": "jupyter_unavailable"}
         if request.get("drive"):
             hooks["drive"] = request["drive"]
         if request.get("civitai"):
@@ -59,15 +59,26 @@ def main():
         with open(os.devnull, "w", encoding="utf-8") as null:
             with contextlib.redirect_stdout(null), contextlib.redirect_stderr(null):
                 code = module.bootstrap_runtime(args, cells, runtime["name"], runtime, hooks)
-        if code != 0 or not hooks.get("funnel") or not hooks.get("state", {}).get("tailscaled.state"):
-            raise ValueError("bootstrap failed")
+        if code != 0:
+            raise RuntimeError("bootstrap failed")
+        if not hooks.get("funnel"):
+            hooks["failure"] = "funnel_missing"
+            raise RuntimeError("bootstrap failed")
+        if not hooks.get("state", {}).get("tailscaled.state"):
+            hooks["failure"] = "tailnet_state_restore_failed"
+            raise RuntimeError("bootstrap failed")
         response = {"ok": True, "funnel": hooks["funnel"], "state": hooks["state"], "kernelId": hooks["kernel_id"]}
         if "lora_installed" in hooks:
             response["loraInstalled"] = hooks["lora_installed"]
         if "lora_failed" in hooks:
             response["loraFailed"] = hooks["lora_failed"]
     except Exception:
-        response = {"ok": False, "error": "bootstrap_failed"}
+        code = hooks.get("failure", "bootstrap_failed") if "hooks" in locals() else "bootstrap_failed"
+        allowed = {"jupyter_unavailable", "kernel_create_failed", "kernel_connect_failed",
+                   "kernel_preamble_failed", "credential_injection_failed", "tailnet_state_restore_failed",
+                   "drive_cache_restore_failed", "civitai_cache_restore_failed", "notebook_cell_failed",
+                   "comfyui_health_check_failed", "funnel_missing", "bootstrap_failed"}
+        response = {"ok": False, "error": code if code in allowed else "bootstrap_failed"}
     sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
     return 0 if response["ok"] else 1
 

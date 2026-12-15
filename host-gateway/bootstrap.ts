@@ -16,6 +16,17 @@ export interface BootstrapResult {
   loraFailed?: Array<{ index: number; reason: string }>;
 }
 
+const SAFE_BOOTSTRAP_ERRORS = new Set([
+  "jupyter_unavailable", "kernel_create_failed", "kernel_connect_failed",
+  "kernel_preamble_failed", "credential_injection_failed", "tailnet_state_restore_failed",
+  "drive_cache_restore_failed", "civitai_cache_restore_failed", "notebook_cell_failed",
+  "comfyui_health_check_failed", "funnel_missing", "bootstrap_failed",
+]);
+
+export class BootstrapError extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+
 export async function runBootstrap(
   command: string[], request: BootstrapRequest, timeoutMs = 30 * 60_000,
 ): Promise<BootstrapResult> {
@@ -40,8 +51,14 @@ export async function runBootstrap(
       chunks.push(value);
     }
     const exit = await proc.exited;
-    if (exit !== 0) throw new Error("bootstrap_failed");
-    const result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    let result: any;
+    try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+    catch { throw new BootstrapError("bootstrap_failed"); }
+    if (exit !== 0 || result?.ok !== true) {
+      const code = typeof result?.error === "string" && SAFE_BOOTSTRAP_ERRORS.has(result.error)
+        ? result.error : "bootstrap_failed";
+      throw new BootstrapError(code);
+    }
     if (result?.ok !== true || typeof result.funnel !== "string" ||
         !result.state || typeof result.state !== "object" || Array.isArray(result.state) ||
         typeof result.kernelId !== "string" || !/^[a-zA-Z0-9-]{1,100}$/.test(result.kernelId)) {
@@ -54,8 +71,9 @@ export async function runBootstrap(
     if (loraFailed !== undefined && (!Array.isArray(loraFailed) || loraFailed.length > 100 || loraFailed.some((item: any) =>
       !Number.isSafeInteger(item?.index) || item.index < 1 || item.index > 100 || !["access_denied", "http_error", "invalid_file", "network_error", "download_failed"].includes(item.reason)))) throw new Error("bootstrap_invalid_response");
     return { funnel: result.funnel, state: result.state, kernelId: result.kernelId, ...(loraInstalled ? { loraInstalled } : {}), ...(loraFailed ? { loraFailed } : {}) };
-  } catch {
-    throw new Error("bootstrap_failed");
+  } catch (error) {
+    if (error instanceof BootstrapError) throw error;
+    throw new BootstrapError("bootstrap_failed");
   } finally {
     clearTimeout(timeout);
     proc.kill();

@@ -13,6 +13,28 @@ import { timingSafeEqual } from "crypto";
 import { appendFile, open, readFile, rename, stat, unlink } from "fs/promises";
 
 // host-gateway/bootstrap.ts
+var SAFE_BOOTSTRAP_ERRORS = new Set([
+  "jupyter_unavailable",
+  "kernel_create_failed",
+  "kernel_connect_failed",
+  "kernel_preamble_failed",
+  "credential_injection_failed",
+  "tailnet_state_restore_failed",
+  "drive_cache_restore_failed",
+  "civitai_cache_restore_failed",
+  "notebook_cell_failed",
+  "comfyui_health_check_failed",
+  "funnel_missing",
+  "bootstrap_failed"
+]);
+
+class BootstrapError extends Error {
+  code;
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
 async function runBootstrap(command, request, timeoutMs = 30 * 60000) {
   const proc = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
   const timeout = setTimeout(() => proc.kill(), timeoutMs);
@@ -34,9 +56,16 @@ async function runBootstrap(command, request, timeoutMs = 30 * 60000) {
       chunks.push(value);
     }
     const exit = await proc.exited;
-    if (exit !== 0)
-      throw new Error("bootstrap_failed");
-    const result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    let result;
+    try {
+      result = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      throw new BootstrapError("bootstrap_failed");
+    }
+    if (exit !== 0 || result?.ok !== true) {
+      const code = typeof result?.error === "string" && SAFE_BOOTSTRAP_ERRORS.has(result.error) ? result.error : "bootstrap_failed";
+      throw new BootstrapError(code);
+    }
     if (result?.ok !== true || typeof result.funnel !== "string" || !result.state || typeof result.state !== "object" || Array.isArray(result.state) || typeof result.kernelId !== "string" || !/^[a-zA-Z0-9-]{1,100}$/.test(result.kernelId)) {
       throw new Error("bootstrap_invalid_response");
     }
@@ -47,8 +76,10 @@ async function runBootstrap(command, request, timeoutMs = 30 * 60000) {
     if (loraFailed !== undefined && (!Array.isArray(loraFailed) || loraFailed.length > 100 || loraFailed.some((item) => !Number.isSafeInteger(item?.index) || item.index < 1 || item.index > 100 || !["access_denied", "http_error", "invalid_file", "network_error", "download_failed"].includes(item.reason))))
       throw new Error("bootstrap_invalid_response");
     return { funnel: result.funnel, state: result.state, kernelId: result.kernelId, ...loraInstalled ? { loraInstalled } : {}, ...loraFailed ? { loraFailed } : {} };
-  } catch {
-    throw new Error("bootstrap_failed");
+  } catch (error) {
+    if (error instanceof BootstrapError)
+      throw error;
+    throw new BootstrapError("bootstrap_failed");
   } finally {
     clearTimeout(timeout);
     proc.kill();
@@ -1152,6 +1183,8 @@ async function bootstrapRuntime(req) {
   } catch (err) {
     if (err instanceof HttpError)
       throw err;
+    if (err instanceof BootstrapError)
+      return errJson(502, err.code);
     return errJson(502, "bootstrap_failed");
   } finally {
     provisioning = false;
