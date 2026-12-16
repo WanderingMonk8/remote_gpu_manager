@@ -79,6 +79,28 @@ script after a phone restart. For another host, use its service manager and
 secret-file mechanism; keep the same loopback binding and persistent intent
 directory.
 
+### Termux: start Lumiverse and the gateway on boot
+
+Keep the Termux Lumiverse checkout at `$HOME/Lumiverse` and host-side service
+files under `$HOME/lumiverse-services`. The launchers should have separate
+responsibilities:
+
+- `start-gateway.sh` loads private settings and starts the gateway on
+  `127.0.0.1:8189`, redirecting output to a private log.
+- `start-tsnet.sh` starts the Tailscale HTTPS proxy for remote browser access.
+- `start-lumiverse.sh` checks `http://127.0.0.1:7860/` and starts
+  `$HOME/Lumiverse/start.sh` only when Lumiverse is not already responding.
+- `~/.termux/boot/00-lumiverse-services` acquires a Termux wake lock, starts
+  the gateway and Tailscale proxy, then runs `start-lumiverse.sh` in the
+  foreground so Android does not treat it as a short-lived boot task.
+
+Make the launchers executable and ensure the Termux:Boot app has been opened at
+least once. Exempt Termux, Termux:Boot, and Tailscale from Android battery
+optimization if the device otherwise suspends them. After a reboot, verify the
+Lumiverse page on port `7860`, use the extension's **Check worker** against
+`http://127.0.0.1:8189`, and verify the Tailscale HTTPS URL from a second
+tailnet device. Keep private service state and logs out of this repository.
+
 ## Connect Lumiverse
 
 1. Install and enable the Remote GPU Manager extension in Lumiverse.
@@ -92,8 +114,10 @@ directory.
 4. In **Automation credentials**, save the gateway control token, Google Colab
    OAuth credentials, Tailscale auth key, and the tunnel's Basic Auth username
    and password. These are stored in the user's encrypted extension enclave.
-   The Google Drive Picker settings are only needed when selecting model cache
-   files from Drive.
+   For the Google Drive Picker, also configure its web OAuth client ID, API
+   key, and Cloud project number. Authorize the exact browser origins used to
+   open Lumiverse (for example, the local HTTPS Tailscale origin) in Google
+   Cloud; do not include URL paths in an origin.
 5. Use **Check worker**. When no Colab worker is running, an unreachable worker
    is expected while the gateway itself may still be healthy.
 
@@ -119,6 +143,7 @@ directory.
 | HTTP 401 from worker | Check that the saved tunnel Basic Auth username and password match the worker configuration. |
 | HTTP 502 or DNS failure | Check that the Colab worker is running and allow a newly created tunnel hostname time to resolve. |
 | Start reports an older gateway capability | Rebuild and restart the gateway from the same project revision as the installed extension. |
+| Google Drive Picker opens as a blank panel | Check the Lumiverse page's Content Security Policy. If it restricts frames, allow `https://docs.google.com` and `https://drive.google.com` in both `frame-src` and `child-src`, while retaining the existing policy. Rebuild the frontend and hard-refresh the browser; do not disable CSP or use a broad wildcard. |
 
 The gateway's startup message showing `127.0.0.1:9` only means that no worker
 has been attached yet; it does not mean the local gateway failed to start.
