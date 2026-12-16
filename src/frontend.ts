@@ -167,6 +167,10 @@ export function setup(ctx: SpindleFrontendContext) {
     if (error === "drive_cache_metadata_invalid") return "Google Drive returned incomplete or mismatched metadata for a selected cache file. Reselect that file.";
     if (error === "drive_cache_integrity_failed") return "A selected cache file downloaded with the wrong size or checksum. Reselect it or clear the saved cache selection.";
     if (error === "drive_cache_metadata_network_failed" || error === "drive_cache_download_network_failed" || error === "drive_cache_transfer_failed") return "The runtime could not complete a Google Drive request. Check the runtime’s internet connection and retry.";
+    if (error === "drive_cache_configuration_invalid") return "The saved Drive cache selection does not match the workbook’s model settings. Clear the saved cache selection or reselect files for the chosen model.";
+    if (error === "drive_cache_cell_timeout") return "The Google Drive restore cell did not finish before its timeout. Check the Colab runtime and retry when it is responsive.";
+    if (error === "drive_cache_kernel_disconnected") return "The Colab notebook kernel disconnected during the Drive restore. Check the runtime before retrying.";
+    if (error === "drive_cache_cell_error") return "The Colab notebook kernel failed during the Drive restore without returning a Drive error. Check the runtime’s notebook output.";
     return error === "colab_no_runtimes"
       ? "Google reported that no runtime is currently available for the requested GPU. Try again later or choose another GPU."
       : error === "auth_required" ? "Google authorization failed. The saved refresh token may have expired or been revoked, or the OAuth client may lack access. Use Reconnect Google under Automation credentials."

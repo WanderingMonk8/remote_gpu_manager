@@ -22,6 +22,8 @@ const SAFE_BOOTSTRAP_ERRORS = new Set([
   "drive_cache_restore_failed", "civitai_cache_restore_failed", "notebook_cell_failed",
   "drive_cache_metadata_invalid", "drive_cache_integrity_failed", "drive_cache_transfer_failed",
   "drive_cache_metadata_network_failed", "drive_cache_download_network_failed",
+  "drive_cache_configuration_invalid", "drive_cache_cell_timeout",
+  "drive_cache_kernel_disconnected", "drive_cache_cell_error",
   "comfyui_health_check_failed", "funnel_missing", "bootstrap_failed",
 ]);
 

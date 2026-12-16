@@ -407,19 +407,30 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
 
     for idx in indices:
         if idx == 6 and hooks is not None and hooks.get("drive"):
+            hooks["failure"] = "drive_cache_configuration_invalid"
+            try:
+                drive_spec = importlib.util.spec_from_file_location("drive_cache", HERE / "drive-cache.py")
+                drive_module = importlib.util.module_from_spec(drive_spec)
+                drive_spec.loader.exec_module(drive_module)
+                drive = hooks["drive"]
+                model = drive_module.workbook_model(cells[6])
+                seedvr2_enabled, seedvr2_model = drive_module.workbook_seedvr2(cells[6])
+                code = drive_module.build_restore_cell(drive["token"], drive["files"], model, hooks.get("civitai", {}).get("version", {}).get("family"), hooks.get("civitai"), seedvr2_enabled, seedvr2_model)
+            except (ValueError, TypeError, KeyError):
+                hooks["failure"] = "drive_cache_configuration_invalid"
+                raise RuntimeError("Drive cache configuration invalid") from None
             hooks["failure"] = "drive_cache_restore_failed"
-            drive_spec = importlib.util.spec_from_file_location("drive_cache", HERE / "drive-cache.py")
-            drive_module = importlib.util.module_from_spec(drive_spec)
-            drive_spec.loader.exec_module(drive_module)
-            drive = hooks["drive"]
-            model = drive_module.workbook_model(cells[6])
-            seedvr2_enabled, seedvr2_model = drive_module.workbook_seedvr2(cells[6])
-            code = drive_module.build_restore_cell(drive["token"], drive["files"], model, hooks.get("civitai", {}).get("version", {}).get("family"), hooks.get("civitai"), seedvr2_enabled, seedvr2_model)
-            ok, _, output = execute_live(ws, session_id, code, timeout=args.timeout, echo=False)
+            ok, status, output = execute_live(ws, session_id, code, timeout=args.timeout, echo=False)
             if not ok:
                 match = re.search(r"RGM_DRIVE_ERROR=([a-z0-9_]{1,80})", output)
-                reason = match.group(1) if match else "restore_failed"
-                hooks["failure"] = f"drive_cache_{reason}"
+                if match:
+                    hooks["failure"] = f"drive_cache_{match.group(1)}"
+                elif status == "socket timeout":
+                    hooks["failure"] = "drive_cache_cell_timeout"
+                elif isinstance(status, str) and status.startswith("socket error"):
+                    hooks["failure"] = "drive_cache_kernel_disconnected"
+                else:
+                    hooks["failure"] = "drive_cache_cell_error"
                 raise RuntimeError("Drive cache restore failed")
         if idx == 6 and hooks is not None and hooks.get("civitai"):
             hooks["failure"] = "civitai_cache_restore_failed"

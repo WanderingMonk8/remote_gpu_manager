@@ -25,6 +25,8 @@ describe("bootstrap worker stdio", () => {
     await expect(runBootstrap([process.execPath, "-e", script], request, 5000)).rejects.toThrow("drive_cache_restore_failed");
     const driveDenied = `console.log(JSON.stringify({ok:false,error:'drive_cache_download_http_403'})); process.exit(1)`;
     await expect(runBootstrap([process.execPath, "-e", driveDenied], request, 5000)).rejects.toThrow("drive_cache_download_http_403");
+    const configuration = `console.log(JSON.stringify({ok:false,error:'drive_cache_configuration_invalid'})); process.exit(1)`;
+    await expect(runBootstrap([process.execPath, "-e", configuration], request, 5000)).rejects.toThrow("drive_cache_configuration_invalid");
     const untrusted = `console.log(JSON.stringify({ok:false,error:'untrusted_value'})); process.exit(1)`;
     await expect(runBootstrap([process.execPath, "-e", untrusted], request, 5000)).rejects.toThrow("bootstrap_failed");
     const malformed = `console.log(JSON.stringify({ok:false,error:'drive_cache_download_http_999'})); process.exit(1)`;
