@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,8 +78,11 @@ def main():
         allowed = {"jupyter_unavailable", "kernel_create_failed", "kernel_connect_failed",
                    "kernel_preamble_failed", "credential_injection_failed", "tailnet_state_restore_failed",
                    "drive_cache_restore_failed", "civitai_cache_restore_failed", "notebook_cell_failed",
+                   "drive_cache_metadata_invalid", "drive_cache_integrity_failed", "drive_cache_transfer_failed",
+                   "drive_cache_metadata_network_failed", "drive_cache_download_network_failed",
                    "comfyui_health_check_failed", "funnel_missing", "bootstrap_failed"}
-        response = {"ok": False, "error": code if code in allowed else "bootstrap_failed"}
+        safe_drive_http_error = re.fullmatch(r"drive_cache_(?:metadata|download)_http_[45][0-9]{2}", code)
+        response = {"ok": False, "error": code if code in allowed or safe_drive_http_error else "bootstrap_failed"}
     sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
     return 0 if response["ok"] else 1
 

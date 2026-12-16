@@ -104,8 +104,10 @@ def build_restore_cell(token, files, model="MOSS SFT INT8", family=None, custom=
 import base64, hashlib, json, os, requests
 from pathlib import Path
 _rgm = json.loads(base64.b64decode({payload!r}))
+_stage = "metadata"
 try:
     for _f in _rgm["files"]:
+        _stage = "metadata"
         _url = "https://www.googleapis.com/drive/v3/files/" + _f["id"]
         _headers = {{"Authorization": "Bearer " + _rgm["token"]}}
         _meta = requests.get(_url, headers=_headers, params={{"fields":"id,name,size,md5Checksum"}}, timeout=30)
@@ -117,17 +119,33 @@ try:
         _tmp = _dest.with_suffix(_dest.suffix + ".part")
         try:
             _hash = hashlib.md5(); _sha = hashlib.sha256(); _size = 0
+            _stage = "download"
             with requests.get(_url, headers=_headers, params={{"alt":"media"}}, stream=True, timeout=(30,120)) as _r:
                 _r.raise_for_status()
                 with _tmp.open("wb") as _out:
                     for _chunk in _r.iter_content(8 * 1024 * 1024):
                         if _chunk: _out.write(_chunk); _hash.update(_chunk); _sha.update(_chunk); _size += len(_chunk)
+            _stage = "verify"
             if _size != int(_m["size"]) or _hash.hexdigest() != _m["md5Checksum"] or (_f.get("sha256") and _sha.hexdigest().lower() != _f["sha256"].lower()):
                 raise RuntimeError("Drive cache verification failed")
             os.replace(_tmp, _dest)
         finally:
             _tmp.unlink(missing_ok=True)
     print("Drive cache restored")
+except requests.HTTPError as _e:
+    _status = getattr(getattr(_e, "response", None), "status_code", 0)
+    print(f"RGM_DRIVE_ERROR={{_stage}}_http_{{_status}}" if 400 <= _status <= 599 else "RGM_DRIVE_ERROR=transfer_failed")
+    raise
+except requests.RequestException:
+    print(f"RGM_DRIVE_ERROR={{_stage}}_network_failed")
+    raise
+except RuntimeError as _e:
+    _kind = "metadata_invalid" if str(_e) == "Drive cache metadata mismatch" else "integrity_failed" if str(_e) == "Drive cache verification failed" else "restore_failed"
+    print(f"RGM_DRIVE_ERROR={{_kind}}")
+    raise
+except Exception:
+    print("RGM_DRIVE_ERROR=restore_failed")
+    raise
 finally:
     del _rgm
 '''

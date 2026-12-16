@@ -154,19 +154,33 @@ export function setup(ctx: SpindleFrontendContext) {
   const urlInput = drawer.root.querySelector(".rgm-gw-url") as HTMLInputElement | null;
   const automationStatus = drawer.root.querySelector(".rgm-automation-status") as HTMLDivElement | null;
   const lastStartupStatus = drawer.root.querySelector(".rgm-last-startup") as HTMLParagraphElement;
-  const startupFailureText = (error: string) => error === "colab_no_runtimes"
-    ? "Google reported that no runtime is currently available for the requested GPU. Try again later or choose another GPU."
-    : error === "auth_required" ? "Google authorization failed. The saved refresh token may have expired or been revoked, or the OAuth client may lack access. Use Reconnect Google under Automation credentials."
-    : error === "jupyter_unavailable" ? "Colab allocated a runtime, but its Jupyter service did not become ready. Check the runtime in Colab and try again."
-    : error === "kernel_create_failed" || error === "kernel_connect_failed" ? "Colab Jupyter started, but the worker could not start its notebook kernel. Check the runtime in Colab and try again."
-    : error === "kernel_preamble_failed" || error === "credential_injection_failed" ? "The notebook kernel started, but its setup step failed. Check the runtime and workbook version."
-    : error === "tailnet_state_restore_failed" ? "The notebook started, but Tailscale state could not be restored. Check the saved gateway configuration."
-    : error === "drive_cache_restore_failed" ? "The runtime started, but restoring model files from Google Drive failed. Check Drive authorization and the selected cache files."
-    : error === "civitai_cache_restore_failed" ? "The runtime started, but restoring the selected Civitai model failed. Check its access token and model availability."
-    : error === "notebook_cell_failed" ? "A notebook setup step failed. Check the workbook and Colab runtime for details."
-    : error === "comfyui_health_check_failed" ? "Notebook setup finished, but ComfyUI did not pass its health check. Check the runtime in Colab."
-    : error === "funnel_missing" ? "The notebook ran, but did not provide a Tailscale Funnel address. Check Tailscale setup in the workbook."
-    : error;
+  const startupFailureText = (error: string) => {
+    const driveHttp = error.match(/^drive_cache_(metadata|download)_http_([45]\d{2})$/);
+    if (driveHttp) {
+      const stage = driveHttp[1] === "metadata" ? "checking the selected file" : "downloading the selected file";
+      const status = Number(driveHttp[2]);
+      if (status === 401 || status === 403) return `Google Drive denied access while ${stage}. Reconnect Google or reselect a file you can access.`;
+      if (status === 404) return `Google Drive could not find the selected file while ${stage}. Reselect the cache file.`;
+      if (status === 429) return `Google Drive rate limited the request while ${stage}. Wait a little and retry.`;
+      return `Google Drive returned HTTP ${status} while ${stage}.`;
+    }
+    if (error === "drive_cache_metadata_invalid") return "Google Drive returned incomplete or mismatched metadata for a selected cache file. Reselect that file.";
+    if (error === "drive_cache_integrity_failed") return "A selected cache file downloaded with the wrong size or checksum. Reselect it or clear the saved cache selection.";
+    if (error === "drive_cache_metadata_network_failed" || error === "drive_cache_download_network_failed" || error === "drive_cache_transfer_failed") return "The runtime could not complete a Google Drive request. Check the runtime’s internet connection and retry.";
+    return error === "colab_no_runtimes"
+      ? "Google reported that no runtime is currently available for the requested GPU. Try again later or choose another GPU."
+      : error === "auth_required" ? "Google authorization failed. The saved refresh token may have expired or been revoked, or the OAuth client may lack access. Use Reconnect Google under Automation credentials."
+      : error === "jupyter_unavailable" ? "Colab allocated a runtime, but its Jupyter service did not become ready. Check the runtime in Colab and try again."
+      : error === "kernel_create_failed" || error === "kernel_connect_failed" ? "Colab Jupyter started, but the worker could not start its notebook kernel. Check the runtime in Colab and try again."
+      : error === "kernel_preamble_failed" || error === "credential_injection_failed" ? "The notebook kernel started, but its setup step failed. Check the runtime and workbook version."
+      : error === "tailnet_state_restore_failed" ? "The notebook started, but Tailscale state could not be restored. Check the saved gateway configuration."
+      : error === "drive_cache_restore_failed" ? "The runtime started, but restoring model files from Google Drive failed. Check the selected cache files or clear the saved cache selection."
+      : error === "civitai_cache_restore_failed" ? "The runtime started, but restoring the selected Civitai model failed. Check its access token and model availability."
+      : error === "notebook_cell_failed" ? "A notebook setup step failed. Check the workbook and Colab runtime for details."
+      : error === "comfyui_health_check_failed" ? "Notebook setup finished, but ComfyUI did not pass its health check. Check the runtime in Colab."
+      : error === "funnel_missing" ? "The notebook ran, but did not provide a Tailscale Funnel address. Check Tailscale setup in the workbook."
+      : error;
+  };
   const credentialsStatus = drawer.root.querySelector(".rgm-credentials-status") as HTMLParagraphElement | null;
   const driveStatus = drawer.root.querySelector(".rgm-drive-status") as HTMLParagraphElement | null;
   const pickerSettingsStatus = drawer.root.querySelector(".rgm-picker-settings-status") as HTMLParagraphElement | null;

@@ -415,9 +415,11 @@ def bootstrap_runtime(args, cells, name, runtime, hooks=None):
             model = drive_module.workbook_model(cells[6])
             seedvr2_enabled, seedvr2_model = drive_module.workbook_seedvr2(cells[6])
             code = drive_module.build_restore_cell(drive["token"], drive["files"], model, hooks.get("civitai", {}).get("version", {}).get("family"), hooks.get("civitai"), seedvr2_enabled, seedvr2_model)
-            ok, _, _ = execute_live(ws, session_id, code, timeout=args.timeout, echo=False)
+            ok, _, output = execute_live(ws, session_id, code, timeout=args.timeout, echo=False)
             if not ok:
-                hooks["failure"] = "drive_cache_restore_failed"
+                match = re.search(r"RGM_DRIVE_ERROR=([a-z0-9_]{1,80})", output)
+                reason = match.group(1) if match else "restore_failed"
+                hooks["failure"] = f"drive_cache_{reason}"
                 raise RuntimeError("Drive cache restore failed")
         if idx == 6 and hooks is not None and hooks.get("civitai"):
             hooks["failure"] = "civitai_cache_restore_failed"

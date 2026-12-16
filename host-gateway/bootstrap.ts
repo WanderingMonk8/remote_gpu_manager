@@ -20,8 +20,15 @@ const SAFE_BOOTSTRAP_ERRORS = new Set([
   "jupyter_unavailable", "kernel_create_failed", "kernel_connect_failed",
   "kernel_preamble_failed", "credential_injection_failed", "tailnet_state_restore_failed",
   "drive_cache_restore_failed", "civitai_cache_restore_failed", "notebook_cell_failed",
+  "drive_cache_metadata_invalid", "drive_cache_integrity_failed", "drive_cache_transfer_failed",
+  "drive_cache_metadata_network_failed", "drive_cache_download_network_failed",
   "comfyui_health_check_failed", "funnel_missing", "bootstrap_failed",
 ]);
+
+function safeBootstrapError(code: unknown): code is string {
+  return typeof code === "string" && (SAFE_BOOTSTRAP_ERRORS.has(code) ||
+    /^drive_cache_(?:metadata|download)_http_[45]\d{2}$/.test(code));
+}
 
 export class BootstrapError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -55,7 +62,7 @@ export async function runBootstrap(
     try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
     catch { throw new BootstrapError("bootstrap_failed"); }
     if (exit !== 0 || result?.ok !== true) {
-      const code = typeof result?.error === "string" && SAFE_BOOTSTRAP_ERRORS.has(result.error)
+      const code = safeBootstrapError(result?.error)
         ? result.error : "bootstrap_failed";
       throw new BootstrapError(code);
     }

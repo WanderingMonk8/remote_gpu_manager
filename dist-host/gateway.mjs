@@ -23,10 +23,18 @@ var SAFE_BOOTSTRAP_ERRORS = new Set([
   "drive_cache_restore_failed",
   "civitai_cache_restore_failed",
   "notebook_cell_failed",
+  "drive_cache_metadata_invalid",
+  "drive_cache_integrity_failed",
+  "drive_cache_transfer_failed",
+  "drive_cache_metadata_network_failed",
+  "drive_cache_download_network_failed",
   "comfyui_health_check_failed",
   "funnel_missing",
   "bootstrap_failed"
 ]);
+function safeBootstrapError(code) {
+  return typeof code === "string" && (SAFE_BOOTSTRAP_ERRORS.has(code) || /^drive_cache_(?:metadata|download)_http_[45]\d{2}$/.test(code));
+}
 
 class BootstrapError extends Error {
   code;
@@ -63,7 +71,7 @@ async function runBootstrap(command, request, timeoutMs = 30 * 60000) {
       throw new BootstrapError("bootstrap_failed");
     }
     if (exit !== 0 || result?.ok !== true) {
-      const code = typeof result?.error === "string" && SAFE_BOOTSTRAP_ERRORS.has(result.error) ? result.error : "bootstrap_failed";
+      const code = safeBootstrapError(result?.error) ? result.error : "bootstrap_failed";
       throw new BootstrapError(code);
     }
     if (result?.ok !== true || typeof result.funnel !== "string" || !result.state || typeof result.state !== "object" || Array.isArray(result.state) || typeof result.kernelId !== "string" || !/^[a-zA-Z0-9-]{1,100}$/.test(result.kernelId)) {

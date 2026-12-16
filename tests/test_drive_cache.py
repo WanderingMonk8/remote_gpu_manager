@@ -1,10 +1,13 @@
 import ast
 import hashlib
+import io
 import json
 import importlib.util
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 path = Path(__file__).resolve().parents[1] / "tools" / "drive-cache.py"
@@ -124,10 +127,22 @@ class DriveCacheTests(unittest.TestCase):
         by_id = {f["id"]: f["name"] for f in files}
         with tempfile.TemporaryDirectory() as directory, mock.patch("requests.get", side_effect=lambda url, **kw: Corrupt(by_id[url.rsplit("/", 1)[-1]])):
             root = Path(directory)
-            with self.assertRaises(RuntimeError): exec(drive.build_restore_cell("token", files), {"MODELS": root})
+            output = io.StringIO()
+            with redirect_stdout(output), self.assertRaises(RuntimeError):
+                exec(drive.build_restore_cell("token", files), {"MODELS": root})
+            self.assertIn("RGM_DRIVE_ERROR=integrity_failed", output.getvalue())
             dest = root / drive.FILES[files[0]["name"]] / files[0]["name"]
             self.assertFalse(dest.exists())
             self.assertFalse(dest.with_suffix(dest.suffix + ".part").exists())
+
+    def test_drive_http_failure_emits_only_stage_and_status(self):
+        import requests
+        error = requests.HTTPError(response=SimpleNamespace(status_code=403))
+        with tempfile.TemporaryDirectory() as directory, mock.patch("requests.get", side_effect=error):
+            output = io.StringIO()
+            with redirect_stdout(output), self.assertRaises(requests.HTTPError):
+                exec(drive.build_restore_cell("token", files[:1]), {"MODELS": Path(directory)})
+        self.assertEqual(output.getvalue().strip(), "RGM_DRIVE_ERROR=metadata_http_403")
 
 
 if __name__ == "__main__": unittest.main()
