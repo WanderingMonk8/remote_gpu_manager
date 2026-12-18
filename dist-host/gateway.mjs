@@ -106,6 +106,8 @@ class JupyterConnection {
   timer = null;
   generation = 0;
   failures = 0;
+  sessionId = "";
+  pending = new Map;
   current = "stopped";
   constructor(credentials, openSocket = (url, token) => new WebSocket(url, { headers: { "X-Colab-Runtime-Proxy-Token": token } })) {
     this.credentials = credentials;
@@ -131,6 +133,80 @@ class JupyterConnection {
       socket.close();
     this.failures = 0;
     this.current = "stopped";
+    this.rejectPending("jupyter_disconnected");
+  }
+  async execute(code, timeoutMs = 30000) {
+    if (!code || code.length > 1e4 || !Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000)
+      throw new Error("jupyter_request_invalid");
+    const deadline = Date.now() + timeoutMs;
+    while (this.current !== "connected" || !this.socket) {
+      if (Date.now() >= deadline)
+        throw new Error("jupyter_unavailable");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const socket = this.socket;
+    const msgId = crypto.randomUUID();
+    const session = this.sessionId;
+    await new Promise((resolve, reject) => {
+      const remaining = Math.max(1, deadline - Date.now());
+      const pending = {
+        resolve: () => {
+          if (pending.timer)
+            clearTimeout(pending.timer);
+          this.pending.delete(msgId);
+          resolve();
+        },
+        reject: (error) => {
+          if (pending.timer)
+            clearTimeout(pending.timer);
+          this.pending.delete(msgId);
+          reject(error);
+        },
+        timer: null,
+        reply: false,
+        idle: false
+      };
+      pending.timer = setTimeout(() => pending.reject(new Error("jupyter_execute_timeout")), remaining);
+      this.pending.set(msgId, pending);
+      try {
+        socket.send(JSON.stringify({
+          header: { msg_id: msgId, username: "rgm-gateway", session, date: new Date().toISOString(), msg_type: "execute_request", version: "5.3" },
+          parent_header: {},
+          metadata: {},
+          content: { code, silent: false, store_history: false, user_expressions: {}, allow_stdin: false, stop_on_error: true },
+          channel: "shell",
+          buffers: []
+        }));
+      } catch {
+        pending.reject(new Error("jupyter_disconnected"));
+      }
+    });
+  }
+  rejectPending(code) {
+    for (const request of this.pending.values())
+      request.reject(new Error(code));
+  }
+  receive(data) {
+    try {
+      const raw = typeof data === "string" ? data : data instanceof ArrayBuffer ? new TextDecoder().decode(data) : "";
+      const message = JSON.parse(raw);
+      const request = this.pending.get(message?.parent_header?.msg_id);
+      if (!request)
+        return;
+      if (message.channel === "iopub" && message.header?.msg_type === "status" && message.content?.execution_state === "idle")
+        request.idle = true;
+      if (message.channel === "shell" && message.header?.msg_type === "execute_reply") {
+        if (message.content?.status !== "ok") {
+          const code = message.content?.evalue;
+          const safeCodes = new Set(["worker_control_unavailable", "worker_restart_in_progress", "worker_unreachable", "worker_busy"]);
+          request.reject(new Error(safeCodes.has(code) ? code : "jupyter_execute_failed"));
+          return;
+        }
+        request.reply = true;
+      }
+      if (request.reply && request.idle)
+        request.resolve();
+    } catch {}
   }
   retry(kernelId, generation) {
     if (generation !== this.generation || this.timer)
@@ -152,7 +228,8 @@ class JupyterConnection {
         throw new Error("invalid connection");
       const url = new URL(`/api/kernels/${encodeURIComponent(kernelId)}/channels`, base);
       url.protocol = "wss:";
-      url.searchParams.set("session_id", crypto.randomUUID());
+      this.sessionId = crypto.randomUUID();
+      url.searchParams.set("session_id", this.sessionId);
       url.searchParams.set("colab-runtime-proxy-token", info.token);
       const socket = this.openSocket(url.toString(), info.token);
       this.socket = socket;
@@ -183,6 +260,10 @@ class JupyterConnection {
           }
         }, delay);
       };
+      socket.onmessage = (event) => {
+        if (generation === this.generation && this.socket === socket)
+          this.receive(event.data);
+      };
       const failed = () => {
         if (generation !== this.generation || this.socket !== socket)
           return;
@@ -191,6 +272,7 @@ class JupyterConnection {
           clearTimeout(this.timer);
         this.timer = null;
         socket.close();
+        this.rejectPending("jupyter_disconnected");
         this.retry(kernelId, generation);
       };
       socket.onerror = failed;
@@ -281,7 +363,7 @@ class JobTracker {
 }
 
 // host-gateway/gateway.ts
-var VERSION = "0.2.0-m4";
+var VERSION = "0.2.0-m5";
 var env = (name, fallback) => {
   const v = process.env[name];
   if (v && v.length > 0)
@@ -550,6 +632,37 @@ async function fetchUpstream(path, init, rule) {
   }
   throw new HttpError(502, "upstream_unreachable");
 }
+var RESTART_WORKER_CODE = `
+import threading
+_rgm_worker = globals().get('worker')
+if not isinstance(_rgm_worker, dict) or not callable(globals().get('comfy_ready')) or not callable(globals().get('stop_owned_server')) or not callable(globals().get('start_comfy')):
+    raise RuntimeError('worker_control_unavailable')
+if _rgm_worker.get('rgm_restart_in_progress'):
+    raise RuntimeError('worker_restart_in_progress')
+if not comfy_ready():
+    raise RuntimeError('worker_unreachable')
+require_idle()
+_rgm_worker['rgm_restart_in_progress'] = True
+_rgm_worker['comfy_armed'] = False
+def _rgm_restart_comfy_worker():
+    try:
+        _rgm_mode = globals().get('RUNNING_VRAM') or globals().get('VRAM_MODE')
+        stop_owned_server()
+        if not start_comfy(_rgm_mode):
+            raise RuntimeError('comfyui_restart_failed')
+        _rgm_worker['restarts'] = int(_rgm_worker.get('restarts', 0)) + 1
+        if callable(globals().get('_set_error')): _set_error('comfy')
+        if callable(globals().get('_save_status')): _save_status(comfy_ok=True)
+        if callable(globals().get('wlog')): wlog('ComfyUI restarted from Lumiverse')
+    except Exception as _rgm_error:
+        _rgm_worker['comfy_armed'] = True
+        if callable(globals().get('_set_error')): _set_error('comfy', 'comfy_restart_failed')
+        if callable(globals().get('_save_status')): _save_status(comfy_ok=False)
+        print('Worker restart failed:', type(_rgm_error).__name__)
+    finally:
+        _rgm_worker['rgm_restart_in_progress'] = False
+threading.Thread(target=_rgm_restart_comfy_worker, name='rgm-manual-comfy-restart', daemon=True).start()
+`;
 async function handleControl(req, path) {
   if (!CONTROL_TOKEN)
     return errJson(404, "control_not_enabled");
@@ -560,6 +673,58 @@ async function handleControl(req, path) {
   const match = a.length === b.length && timingSafeEqual(a, b);
   if (!match)
     return errJson(401, "control_auth_required");
+  if (path === "/gateway/v1/worker/restart") {
+    if (req.method !== "POST")
+      return errJson(405, "method_not_allowed");
+    if (!LIFECYCLE_ENABLED)
+      return errJson(403, "lifecycle_disabled");
+    if (!owned)
+      return errJson(404, "no_owned_runtime");
+    if (!owned.kernelId)
+      return errJson(409, "worker_control_unavailable");
+    if (provisioning || bootstrapJob?.status === "running" || stopping || workerRestarting)
+      return errJson(409, "worker_restart_in_progress");
+    workerRestarting = true;
+    try {
+      if (workInFlight || jobs.blocksIdle())
+        return errJson(409, "worker_busy");
+      const observedWork = lastWorkAt;
+      if (!await queueIsIdle())
+        return errJson(409, "worker_busy");
+      if (lastWorkAt !== observedWork || workInFlight || jobs.blocksIdle())
+        return errJson(409, "worker_busy");
+      if (jupyter.status() !== "connected")
+        return errJson(503, "jupyter_unavailable");
+      await jupyter.execute(RESTART_WORKER_CODE);
+      const deadline = Date.now() + 180000;
+      let observedWorkerStop = false;
+      while (Date.now() < deadline) {
+        try {
+          const health = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+          if (health.ok && observedWorkerStop) {
+            noteWork();
+            recordDiagnostic("worker_restart_confirmed");
+            return Response.json({ restarted: true, workerHealthy: true, runtimePreserved: true });
+          }
+          if (!health.ok)
+            observedWorkerStop = true;
+        } catch {}
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      recordDiagnostic("worker_restart_timeout");
+      return errJson(504, "worker_restart_timeout");
+    } catch (error) {
+      const code = error?.message;
+      const known = new Set(["jupyter_unavailable", "jupyter_disconnected", "jupyter_execute_timeout", "jupyter_execute_failed", "jupyter_request_invalid"]);
+      if (code === "worker_busy")
+        return errJson(409, code);
+      if (code === "worker_control_unavailable" || code === "worker_restart_in_progress" || code === "worker_unreachable")
+        return errJson(409, code);
+      return errJson(503, known.has(code) ? code : "worker_restart_failed");
+    } finally {
+      workerRestarting = false;
+    }
+  }
   if (path.startsWith("/gateway/v1/runtime")) {
     if (!LIFECYCLE_ENABLED)
       return errJson(403, "lifecycle_disabled");
@@ -656,6 +821,7 @@ var jupyter = new JupyterConnection(async () => {
 });
 var provisioning = false;
 var stopping = false;
+var workerRestarting = false;
 var workInFlight = 0;
 var DIAGNOSTICS_FILE = INTENT_FILE ? `${INTENT_FILE}.diagnostics.jsonl` : "";
 var diagnosticWrites = Promise.resolve();
@@ -1118,6 +1284,8 @@ async function queueIsIdle() {
   return data.queue_running.length === 0 && data.queue_pending.length === 0;
 }
 async function stopRuntime(force = false, reason = "manual") {
+  if (workerRestarting)
+    return errJson(409, "worker_restart_in_progress");
   if (provisioning || bootstrapJob?.status === "running" || stopping)
     return errJson(409, "provisioning_in_progress");
   if (!owned)
@@ -1433,7 +1601,7 @@ if (LIFECYCLE_ENABLED) {
   setInterval(() => {
     (async () => {
       try {
-        if (!owned || idleMinutes <= 0 || provisioning || bootstrapJob?.status === "running" || jobs.blocksIdle())
+        if (!owned || idleMinutes <= 0 || provisioning || workerRestarting || bootstrapJob?.status === "running" || jobs.blocksIdle())
           return;
         if (Date.now() - lastWorkAt < idleMinutes * 60000)
           return;
@@ -1454,7 +1622,7 @@ var monitorInFlight = false;
 var lastMonitorState = "";
 if (LIFECYCLE_ENABLED)
   setInterval(() => {
-    if (monitorInFlight || !owned || !creds || provisioning || stopping)
+    if (monitorInFlight || !owned || !creds || provisioning || stopping || workerRestarting)
       return;
     monitorInFlight = true;
     const name = owned.name;
@@ -1550,6 +1718,8 @@ var server = Bun.serve({
       if (isWorkRoute(req.method, path)) {
         if (stopping)
           return errJson(503, "runtime_stopping");
+        if (workerRestarting)
+          return errJson(503, "worker_restarting");
         workInFlight++;
         countedWork = true;
         noteWork();

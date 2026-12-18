@@ -27,7 +27,7 @@ import { BootstrapError, runBootstrap } from "./bootstrap";
 import { JupyterConnection } from "./jupyter-connection";
 import { JobTracker } from "./job-tracker";
 
-const VERSION = "0.2.0-m4";
+const VERSION = "0.2.0-m5";
 
 const env = (name: string, fallback?: string): string => {
   const v = process.env[name];

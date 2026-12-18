@@ -11,7 +11,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const PORT_BASE = 20100 + (process.pid % 200);
+const PORT_BASE = 22000 + Math.floor(Math.random() * 10_000);
 const MOCK_A = PORT_BASE;
 const MOCK_B = PORT_BASE + 1;
 const GW = PORT_BASE + 2;
@@ -106,6 +106,15 @@ describe("authorization", () => {
     });
     expect(res.status).toBe(401);
     expect((await res.json()).error).toBe("control_auth_required");
+  });
+
+  test("recognizes the worker restart route even when lifecycle controls are disabled", async () => {
+    const res = await fetch(`${base()}/gateway/v1/worker/restart`, {
+      method: "POST",
+      headers: auth,
+    });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe("lifecycle_disabled");
   });
 });
 
