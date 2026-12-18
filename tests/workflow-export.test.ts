@@ -43,6 +43,13 @@ describe("worker workflow export", () => {
     data.LoraLoaderModelOnly.input.required.lora_name[0].push("anima/wrong.safetensors");
     expect(() => workflowFromInventory(data, { name: "anima/wrong.safetensors", weight: 1 })).toThrow("workflow_lora_family_mismatch");
   });
+  test("exports an inert LoRA slot for Lumiverse native LoRA field mapping", () => {
+    const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors", "anima/wrong.safetensors"]] } } };
+    const graph = workflowFromInventory(data);
+    expect(graph["100"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: "moss/example.safetensors", strength_model: 0 } });
+    expect(graph["7"].inputs.model).toEqual(["100", 0]);
+  });
   test("refuses ambiguous checkpoints or families", () => {
     expect(() => workflowFromInventory(inventory(["one", "two"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]))).toThrow("workflow_model_ambiguous");
     expect(() => workflowFromInventory(inventory(["one"], [], []))).toThrow("workflow_family_ambiguous");

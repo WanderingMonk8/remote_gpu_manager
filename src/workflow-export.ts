@@ -61,12 +61,27 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
     graph["12"] = { class_type: "VAEEncode", inputs: { pixels: ["11", 0], vae: ["3", 0] } };
     graph["7"].inputs.latent_image = ["12", 0];
   }
-  if (lora.name) {
-    if (!workerLoraOptions(info).includes(lora.name)) throw new Error("workflow_lora_missing");
-    const normalized = lora.name.replace(/\\/g, "/");
-    if ((normalized.startsWith("moss/") || normalized.startsWith("anima/")) && !normalized.startsWith(`${prefix}/`)) throw new Error("workflow_lora_family_mismatch");
-    graph["100"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: lora.name, strength_model: lora.weight } };
-    graph["7"].inputs.model = ["100", 0];
+  if (lora.name || info.LoraLoaderModelOnly) {
+    const options = workerLoraOptions(info);
+    let loraName = lora.name;
+    let strength = lora.weight;
+    if (loraName) {
+      if (!options.includes(loraName)) throw new Error("workflow_lora_missing");
+      const normalized = loraName.replace(/\\/g, "/");
+      if ((normalized.startsWith("moss/") || normalized.startsWith("anima/")) && !normalized.startsWith(`${prefix}/`)) throw new Error("workflow_lora_family_mismatch");
+    } else {
+      // Keep an inert model-only loader in the exported graph so Lumiverse can
+      // map its native LoRA name/strength controls onto existing workflow fields.
+      const compatible = options.find(name => {
+        const normalized = name.replace(/\\/g, "/");
+        return !normalized.startsWith("moss/") && !normalized.startsWith("anima/") || normalized.startsWith(`${prefix}/`);
+      });
+      if (compatible) { loraName = compatible; strength = 0; }
+    }
+    if (loraName) {
+      graph["100"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: loraName, strength_model: strength } };
+      graph["7"].inputs.model = ["100", 0];
+    }
   }
   if (shift !== null) {
     if (!info.ModelSamplingAuraFlow) throw new Error("workflow_shift_node_missing");
