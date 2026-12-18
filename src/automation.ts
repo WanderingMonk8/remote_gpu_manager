@@ -408,6 +408,11 @@ export class AutomationController {
     return this.call("/gateway/v1/runtime/recover", "POST", s.controlToken, { confirmed: true });
   }
 
+  async restartWorker(user: string): Promise<any> {
+    const { controlToken } = await this.secrets(user);
+    return this.call("/gateway/v1/worker/restart", "POST", controlToken, {});
+  }
+
   async stop(user: string, force = false): Promise<any> {
     const s = await this.secrets(user);
     await this.call("/gateway/v1/runtime/credentials", "POST", s.controlToken,

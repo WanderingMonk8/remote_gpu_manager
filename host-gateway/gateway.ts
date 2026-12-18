@@ -63,6 +63,11 @@ const BOOTSTRAP_SCRIPT = process.env.GATEWAY_BOOTSTRAP_SCRIPT ?? "tools/colab-bo
 // A dedicated persistent path lets allocation intent survive gateway restarts.
 // The file contains only an owned runtime name and Jupyter kernel ID, never credentials.
 const INTENT_FILE = process.env.RUNTIME_INTENT_FILE ?? "";
+// Keep the worker tunnel separate from allocation intent. The tunnel URL and
+// its Basic Auth must survive a gateway process restart while Colab is alive.
+// This file belongs beside private runtime state and must remain mode 0600.
+const UPSTREAM_STATE_FILE = process.env.GATEWAY_UPSTREAM_STATE_FILE ??
+  (INTENT_FILE ? `${INTENT_FILE}.upstream.json` : "");
 const COLAB_BASE = (process.env.COLAB_BASE ?? "https://colaboratory.googleapis.com").replace(/\/+$/, "");
 const OAUTH_TOKEN_URL = process.env.OAUTH_TOKEN_URL ?? "https://oauth2.googleapis.com/token";
 const DRIVE_BASE = (process.env.DRIVE_BASE ?? "https://www.googleapis.com/drive/v3").replace(/\/+$/, "");
@@ -95,6 +100,52 @@ const UPSTREAM_ALLOW = (process.env.GATEWAY_UPSTREAM_ALLOW ?? ".ts.net,.trycloud
   .filter(Boolean);
 // Tests point the gateway at a loopback mock; production stays HTTPS-only.
 const ALLOW_HTTP_UPSTREAM = (process.env.GATEWAY_UPSTREAM_ALLOW_HTTP ?? "") === "1";
+
+async function persistUpstreamConfig(url: string, basicAuth: string): Promise<void> {
+  if (!UPSTREAM_STATE_FILE) return;
+  const tempPath = `${UPSTREAM_STATE_FILE}.${crypto.randomUUID()}.tmp`;
+  let file: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    file = await open(tempPath, "wx", 0o600);
+    await file.writeFile(JSON.stringify({ url, basicAuth }));
+    await file.sync();
+    await file.close();
+    file = undefined;
+    await rename(tempPath, UPSTREAM_STATE_FILE);
+  } catch (error) {
+    try { await file?.close(); } catch { /* ignore */ }
+    try { await unlink(tempPath); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+async function restoreUpstreamConfig(): Promise<void> {
+  if (!UPSTREAM_STATE_FILE) return;
+  let raw: string;
+  try { raw = await readFile(UPSTREAM_STATE_FILE, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    console.warn("[rgm-gateway] saved worker endpoint unavailable");
+    return;
+  }
+  try {
+    const saved = JSON.parse(raw);
+    if (typeof saved?.url !== "string" || typeof saved?.basicAuth !== "string") throw new Error("invalid");
+    const parsed = new URL(saved.url);
+    const host = parsed.hostname.toLowerCase();
+    if ((parsed.protocol !== "https:" && !(ALLOW_HTTP_UPSTREAM && parsed.protocol === "http:")) ||
+        !UPSTREAM_ALLOW.some((suffix) => host.endsWith(suffix)) ||
+        parsed.origin !== saved.url ||
+        (saved.basicAuth && !/^[^:\s]+:.+$/.test(saved.basicAuth))) throw new Error("invalid");
+    GATEWAY_UPSTREAM = parsed.origin;
+    AUTHORIZATION = saved.basicAuth
+      ? `Basic ${Buffer.from(saved.basicAuth, "utf8").toString("base64")}`
+      : null;
+    console.log("[rgm-gateway] restored saved worker endpoint");
+  } catch {
+    console.warn("[rgm-gateway] saved worker endpoint is invalid; using configured default");
+  }
+}
 
 /* ---------------- allowlist ---------------- */
 
@@ -327,6 +378,38 @@ async function fetchUpstream(
 
 /* ---------------- control plane (loopback only) ---------------- */
 
+const RESTART_WORKER_CODE = `
+import threading
+_rgm_worker = globals().get('worker')
+if not isinstance(_rgm_worker, dict) or not callable(globals().get('comfy_ready')) or not callable(globals().get('stop_owned_server')) or not callable(globals().get('start_comfy')):
+    raise RuntimeError('worker_control_unavailable')
+if _rgm_worker.get('rgm_restart_in_progress'):
+    raise RuntimeError('worker_restart_in_progress')
+if not comfy_ready():
+    raise RuntimeError('worker_unreachable')
+require_idle()
+_rgm_worker['rgm_restart_in_progress'] = True
+_rgm_worker['comfy_armed'] = False
+def _rgm_restart_comfy_worker():
+    try:
+        _rgm_mode = globals().get('RUNNING_VRAM') or globals().get('VRAM_MODE')
+        stop_owned_server()
+        if not start_comfy(_rgm_mode):
+            raise RuntimeError('comfyui_restart_failed')
+        _rgm_worker['restarts'] = int(_rgm_worker.get('restarts', 0)) + 1
+        if callable(globals().get('_set_error')): _set_error('comfy')
+        if callable(globals().get('_save_status')): _save_status(comfy_ok=True)
+        if callable(globals().get('wlog')): wlog('ComfyUI restarted from Lumiverse')
+    except Exception as _rgm_error:
+        _rgm_worker['comfy_armed'] = True
+        if callable(globals().get('_set_error')): _set_error('comfy', 'comfy_restart_failed')
+        if callable(globals().get('_save_status')): _save_status(comfy_ok=False)
+        print('Worker restart failed:', type(_rgm_error).__name__)
+    finally:
+        _rgm_worker['rgm_restart_in_progress'] = False
+threading.Thread(target=_rgm_restart_comfy_worker, name='rgm-manual-comfy-restart', daemon=True).start()
+`;
+
 async function handleControl(req: Request, path: string): Promise<Response> {
   if (!CONTROL_TOKEN) return errJson(404, "control_not_enabled");
   const auth = req.headers.get("authorization") ?? "";
@@ -336,6 +419,47 @@ async function handleControl(req: Request, path: string): Promise<Response> {
   const b = Buffer.from(expected);
   const match = a.length === b.length && timingSafeEqual(a, b);
   if (!match) return errJson(401, "control_auth_required");
+
+  if (path === "/gateway/v1/worker/restart") {
+    if (req.method !== "POST") return errJson(405, "method_not_allowed");
+    if (!LIFECYCLE_ENABLED) return errJson(403, "lifecycle_disabled");
+    if (!owned) return errJson(404, "no_owned_runtime");
+    if (!owned.kernelId) return errJson(409, "worker_control_unavailable");
+    if (provisioning || bootstrapJob?.status === "running" || stopping || workerRestarting) return errJson(409, "worker_restart_in_progress");
+    workerRestarting = true;
+    try {
+      if (workInFlight || jobs.blocksIdle()) return errJson(409, "worker_busy");
+      const observedWork = lastWorkAt;
+      if (!await queueIsIdle()) return errJson(409, "worker_busy");
+      if (lastWorkAt !== observedWork || workInFlight || jobs.blocksIdle()) return errJson(409, "worker_busy");
+      if (jupyter.status() !== "connected") return errJson(503, "jupyter_unavailable");
+      await jupyter.execute(RESTART_WORKER_CODE);
+      const deadline = Date.now() + 180_000;
+      let observedWorkerStop = false;
+      while (Date.now() < deadline) {
+        try {
+          const health = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+          if (health.ok && observedWorkerStop) {
+            noteWork();
+            recordDiagnostic("worker_restart_confirmed");
+            return Response.json({ restarted: true, workerHealthy: true, runtimePreserved: true });
+          }
+          if (!health.ok) observedWorkerStop = true;
+        } catch { /* Keep checking while ComfyUI starts. */ }
+        await new Promise(resolve => setTimeout(resolve, 2000));
+      }
+      recordDiagnostic("worker_restart_timeout");
+      return errJson(504, "worker_restart_timeout");
+    } catch (error) {
+      const code = (error as Error)?.message;
+      const known = new Set(["jupyter_unavailable", "jupyter_disconnected", "jupyter_execute_timeout", "jupyter_execute_failed", "jupyter_request_invalid"]);
+      if (code === "worker_busy") return errJson(409, code);
+      if (code === "worker_control_unavailable" || code === "worker_restart_in_progress" || code === "worker_unreachable") return errJson(409, code);
+      return errJson(503, known.has(code) ? code : "worker_restart_failed");
+    } finally {
+      workerRestarting = false;
+    }
+  }
 
   if (path.startsWith("/gateway/v1/runtime")) {
     if (!LIFECYCLE_ENABLED) return errJson(403, "lifecycle_disabled");
@@ -380,6 +504,11 @@ async function handleControl(req: Request, path: string): Promise<Response> {
     const basic = typeof body?.basic_auth === "string" ? body.basic_auth.trim() : "";
     if (basic && !/^[^:\s]+:.+$/.test(basic)) {
       return errJson(400, "basic_auth_invalid");
+    }
+    try { await persistUpstreamConfig(parsed.origin, basic); }
+    catch {
+      console.warn("[rgm-gateway] worker endpoint could not be saved");
+      return errJson(500, "upstream_state_write_failed");
     }
     const previous = GATEWAY_UPSTREAM;
     GATEWAY_UPSTREAM = parsed.origin;
@@ -450,6 +579,7 @@ const jupyter = new JupyterConnection(async () => {
 });
 let provisioning = false;
 let stopping = false;
+let workerRestarting = false;
 let workInFlight = 0;
 // Append-only, bounded diagnostic records contain no prompt, image, token, or job ID.
 const DIAGNOSTICS_FILE = INTENT_FILE ? `${INTENT_FILE}.diagnostics.jsonl` : "";
@@ -878,6 +1008,7 @@ async function queueIsIdle(): Promise<boolean> {
 }
 
 async function stopRuntime(force = false, reason: "manual" | "idle" = "manual"): Promise<Response> {
+  if (workerRestarting) return errJson(409, "worker_restart_in_progress");
   if (provisioning || bootstrapJob?.status === "running" || stopping) return errJson(409, "provisioning_in_progress");
   if (!owned) return errJson(404, "no_owned_runtime");
   stopping = true;
@@ -1184,7 +1315,7 @@ if (LIFECYCLE_ENABLED) {
   setInterval(() => {
     void (async () => {
       try {
-        if (!owned || idleMinutes <= 0 || provisioning || bootstrapJob?.status === "running" || jobs.blocksIdle()) return;
+        if (!owned || idleMinutes <= 0 || provisioning || workerRestarting || bootstrapJob?.status === "running" || jobs.blocksIdle()) return;
         if (Date.now() - lastWorkAt < idleMinutes * 60_000) return;
         // Same injected auth as the proxy path — a bare GET here returns 401.
         if (!await queueIsIdle()) {
@@ -1205,7 +1336,7 @@ if (LIFECYCLE_ENABLED) {
 let monitorInFlight = false;
 let lastMonitorState = "";
 if (LIFECYCLE_ENABLED) setInterval(() => {
-  if (monitorInFlight || !owned || !creds || provisioning || stopping) return;
+  if (monitorInFlight || !owned || !creds || provisioning || stopping || workerRestarting) return;
   monitorInFlight = true;
   const name = owned.name;
   void (async () => {
@@ -1252,6 +1383,8 @@ if (DIAGNOSTICS_FILE) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") jobs.restoreUncertain();
   }
 }
+
+await restoreUpstreamConfig();
 
 const server = Bun.serve<WsData>({
   hostname: "127.0.0.1",
@@ -1313,6 +1446,7 @@ const server = Bun.serve<WsData>({
       }
       if (isWorkRoute(req.method, path)) {
         if (stopping) return errJson(503, "runtime_stopping");
+        if (workerRestarting) return errJson(503, "worker_restarting");
         workInFlight++;
         countedWork = true;
         noteWork();

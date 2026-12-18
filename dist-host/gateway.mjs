@@ -305,6 +305,7 @@ var BOOTSTRAP_ENABLED = process.env.GATEWAY_BOOTSTRAP === "1";
 var BOOTSTRAP_PYTHON = process.env.GATEWAY_BOOTSTRAP_PYTHON ?? "python3";
 var BOOTSTRAP_SCRIPT = process.env.GATEWAY_BOOTSTRAP_SCRIPT ?? "tools/colab-bootstrap-worker.py";
 var INTENT_FILE = process.env.RUNTIME_INTENT_FILE ?? "";
+var UPSTREAM_STATE_FILE = process.env.GATEWAY_UPSTREAM_STATE_FILE ?? (INTENT_FILE ? `${INTENT_FILE}.upstream.json` : "");
 var COLAB_BASE = (process.env.COLAB_BASE ?? "https://colaboratory.googleapis.com").replace(/\/+$/, "");
 var OAUTH_TOKEN_URL = process.env.OAUTH_TOKEN_URL ?? "https://oauth2.googleapis.com/token";
 var DRIVE_BASE = (process.env.DRIVE_BASE ?? "https://www.googleapis.com/drive/v3").replace(/\/+$/, "");
@@ -324,6 +325,55 @@ if (upstreamUrl.protocol !== "http:" && upstreamUrl.protocol !== "https:") {
 var AUTHORIZATION = BASIC_AUTH.length > 0 ? `Basic ${Buffer.from(BASIC_AUTH, "utf8").toString("base64")}` : null;
 var UPSTREAM_ALLOW = (process.env.GATEWAY_UPSTREAM_ALLOW ?? ".ts.net,.trycloudflare.com").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 var ALLOW_HTTP_UPSTREAM = (process.env.GATEWAY_UPSTREAM_ALLOW_HTTP ?? "") === "1";
+async function persistUpstreamConfig(url, basicAuth) {
+  if (!UPSTREAM_STATE_FILE)
+    return;
+  const tempPath = `${UPSTREAM_STATE_FILE}.${crypto.randomUUID()}.tmp`;
+  let file;
+  try {
+    file = await open(tempPath, "wx", 384);
+    await file.writeFile(JSON.stringify({ url, basicAuth }));
+    await file.sync();
+    await file.close();
+    file = undefined;
+    await rename(tempPath, UPSTREAM_STATE_FILE);
+  } catch (error) {
+    try {
+      await file?.close();
+    } catch {}
+    try {
+      await unlink(tempPath);
+    } catch {}
+    throw error;
+  }
+}
+async function restoreUpstreamConfig() {
+  if (!UPSTREAM_STATE_FILE)
+    return;
+  let raw;
+  try {
+    raw = await readFile(UPSTREAM_STATE_FILE, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return;
+    console.warn("[rgm-gateway] saved worker endpoint unavailable");
+    return;
+  }
+  try {
+    const saved = JSON.parse(raw);
+    if (typeof saved?.url !== "string" || typeof saved?.basicAuth !== "string")
+      throw new Error("invalid");
+    const parsed = new URL(saved.url);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== "https:" && !(ALLOW_HTTP_UPSTREAM && parsed.protocol === "http:") || !UPSTREAM_ALLOW.some((suffix) => host.endsWith(suffix)) || parsed.origin !== saved.url || saved.basicAuth && !/^[^:\s]+:.+$/.test(saved.basicAuth))
+      throw new Error("invalid");
+    GATEWAY_UPSTREAM = parsed.origin;
+    AUTHORIZATION = saved.basicAuth ? `Basic ${Buffer.from(saved.basicAuth, "utf8").toString("base64")}` : null;
+    console.log("[rgm-gateway] restored saved worker endpoint");
+  } catch {
+    console.warn("[rgm-gateway] saved worker endpoint is invalid; using configured default");
+  }
+}
 var BODY_PROMPT = 1 * 1024 * 1024;
 var BODY_QUEUE = 64 * 1024;
 var BODY_UPLOAD = 100 * 1024 * 1024;
@@ -554,6 +604,12 @@ async function handleControl(req, path) {
     const basic = typeof body?.basic_auth === "string" ? body.basic_auth.trim() : "";
     if (basic && !/^[^:\s]+:.+$/.test(basic)) {
       return errJson(400, "basic_auth_invalid");
+    }
+    try {
+      await persistUpstreamConfig(parsed.origin, basic);
+    } catch {
+      console.warn("[rgm-gateway] worker endpoint could not be saved");
+      return errJson(500, "upstream_state_write_failed");
     }
     const previous = GATEWAY_UPSTREAM;
     GATEWAY_UPSTREAM = parsed.origin;
@@ -1451,6 +1507,7 @@ if (DIAGNOSTICS_FILE) {
       jobs.restoreUncertain();
   }
 }
+await restoreUpstreamConfig();
 var server = Bun.serve({
   hostname: "127.0.0.1",
   port: GATEWAY_PORT,

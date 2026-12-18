@@ -63,9 +63,11 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
     graph["12"] = { class_type: "VAEEncode", inputs: { pixels: ["11", 0], vae: ["3", 0] } };
     graph["7"].inputs.latent_image = ["12", 0];
   }
-  if (lora.name || info.LoraLoaderModelOnly) {
-    const allOptions = info.LoraLoaderModelOnly?.input?.required?.lora_name?.[0];
-    if (!Array.isArray(allOptions) || !allOptions.includes(WORKFLOW_LORA_PLACEHOLDER)) throw new Error("workflow_lora_placeholder_missing");
+  if (info.LoraLoader || lora.name || info.LoraLoaderModelOnly) {
+    const nativeOptions = info.LoraLoader?.input?.required?.lora_name?.[0];
+    if (info.LoraLoader && (!Array.isArray(nativeOptions) || !nativeOptions.includes(WORKFLOW_LORA_PLACEHOLDER))) throw new Error("workflow_lora_placeholder_missing");
+    const starterOptions = info.LoraLoaderModelOnly?.input?.required?.lora_name?.[0];
+    if (lora.name && (!Array.isArray(starterOptions) || !starterOptions.includes(WORKFLOW_LORA_PLACEHOLDER))) throw new Error("workflow_lora_placeholder_missing");
     const options = workerLoraOptions(info);
     let loraName = lora.name;
     let strength = lora.weight;
@@ -79,18 +81,23 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
       // separate from the twenty native Lumiverse stack slots below.
       graph["900"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: loraName, strength_model: strength } };
     }
-    // These nodes are Lumiverse's native LoRA stack. The worker installs a
-    // tiny unmatched-tensor SafeTensors file so they exist even without any
-    // user LoRA; zero strength makes every default slot inert.
+    if (!info.LoraLoader) throw new Error("workflow_lora_loader_missing");
+    // Lumiverse recognizes LoraLoader's lora_name/strength_model/strength_clip
+    // inputs as its native LoRA stack. Keep the starter LoRA separate, then
+    // chain both model and CLIP outputs through the twenty Studio-controlled slots.
+    let previousClip: [string, number] = ["2", 0];
     for (let slot = 0; slot < WORKFLOW_LORA_SLOTS; slot++) {
       const id = String(100 + slot);
       const previousModel: [string, number] = slot === 0 ? (loraName ? ["900", 0] : ["1", 0]) : [String(99 + slot), 0];
       graph[id] = {
-        class_type: "LoraLoaderModelOnly",
-        inputs: { model: previousModel, lora_name: WORKFLOW_LORA_PLACEHOLDER, strength_model: 0 },
+        class_type: "LoraLoader",
+        inputs: { model: previousModel, clip: previousClip, lora_name: WORKFLOW_LORA_PLACEHOLDER, strength_model: 0, strength_clip: 0 },
       };
+      previousClip = [id, 1];
     }
     graph["7"].inputs.model = [String(99 + WORKFLOW_LORA_SLOTS), 0];
+    graph["4"].inputs.clip = previousClip;
+    graph["5"].inputs.clip = previousClip;
   }
   if (shift !== null) {
     if (!info.ModelSamplingAuraFlow) throw new Error("workflow_shift_node_missing");

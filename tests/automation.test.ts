@@ -6,6 +6,18 @@ const secrets: AutomationSecrets = { controlToken: "control", clientId: "id", cl
   refreshToken: "refresh", tailnetKey: "ts-secret", basicUser: "user", basicPass: "password" };
 
 describe("automation controller", () => {
+  test("restarts only the worker through the authenticated control route", async () => {
+    const entries = new Map<string, string>();
+    const calls: Array<{ path: string; method: string; token: string; body: any }> = [];
+    const controller = new AutomationController({
+      async get(key, user) { return entries.get(`${user}:${key}`) ?? null; },
+      async put(key, value, user) { entries.set(`${user}:${key}`, value); },
+    }, async (path, method, token, body) => { calls.push({ path, method, token, body }); return { restarted: true }; });
+    await controller.save("owner", secrets);
+    expect(await controller.restartWorker("owner")).toEqual({ restarted: true });
+    expect(calls).toEqual([{ path: "/gateway/v1/worker/restart", method: "POST", token: "control", body: {} }]);
+  });
+
   test("passes a saved Civitai token privately for Civitai LoRA URLs and fences old gateways", async () => {
     const entries = new Map<string, string>();
     const store = { async get(key: string, user: string) { return entries.get(`${user}:${key}`) ?? null; }, async put(key: string, value: string, user: string) { entries.set(`${user}:${key}`, value); } };
@@ -26,6 +38,15 @@ describe("automation controller", () => {
     const body = requests.find(item => item.path.endsWith("/bootstrap") && item.method === "POST")!.body;
     expect(body.lora_civitai_token).toBe("civitai-private-token");
     expect(body.workbook.content).not.toContain("civitai-private-token");
+
+    await c.saveWorkbookSettings("owner", { LORA_URLS: "https://example.invalid/first.safetensors\nhttps://example.invalid/second.safetensors" });
+    requests.length = 0;
+    await c.start("owner");
+    const multiUrlWorkbook = requests.find(item => item.path.endsWith("/bootstrap") && item.method === "POST")!.body.workbook.content;
+    const loraCell = JSON.parse(multiUrlWorkbook).cells[16].source.join("");
+    expect(loraCell).toContain("https://example.invalid/first.safetensors");
+    expect(loraCell).toContain("https://example.invalid/second.safetensors");
+    expect(loraCell).toContain("LORA_URLS.replace('\\n', ',').split(',')");
   });
   test("persists optional workflow shift separately per user across reinstalls", async () => {
     const values = new Map<string, string>();

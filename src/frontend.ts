@@ -131,6 +131,7 @@ export function setup(ctx: SpindleFrontendContext) {
       <p class="rgm-gpu-status" role="status">Eligibility and availability depend on your Colab account. Check your plan for compute-unit usage and costs.</p>
       <div class="rgm-actions rgm-runtime-actions">
         <button class="rgm-start" type="button">Start Colab</button>
+        <button class="rgm-worker-restart" type="button">Restart worker</button>
         <button class="rgm-stop" type="button">Stop Colab</button>
         <button class="rgm-force-stop" type="button">Force stop</button>
         <button class="rgm-runtime-status" type="button">Check runtime</button>
@@ -363,11 +364,16 @@ export function setup(ctx: SpindleFrontendContext) {
   for (const field of workbookSettings) {
     const label = document.createElement("label");
     label.textContent = field.label;
-    const input = field.type === "select" ? document.createElement("select") : document.createElement("input");
+    const input = field.type === "select" ? document.createElement("select") : field.key === "LORA_URLS" ? document.createElement("textarea") : document.createElement("input");
     input.dataset.workbookSetting = field.key;
     input.disabled = true;
     if (field.type === "select") {
       for (const value of field.options) { const option = document.createElement("option"); option.value = value; option.textContent = value; input.appendChild(option); }
+    } else if (field.key === "LORA_URLS") {
+      const item = input as HTMLTextAreaElement;
+      item.rows = 4;
+      item.spellcheck = false;
+      item.placeholder = "https://…/first-lora.safetensors\nhttps://…/second-lora.safetensors";
     } else {
       const item = input as HTMLInputElement;
       item.type = field.type === "boolean" ? "checkbox" : field.type === "text" ? "text" : "number";
@@ -387,7 +393,8 @@ export function setup(ctx: SpindleFrontendContext) {
       const savedHelp = document.createElement("p"); savedHelp.textContent = "Successful downloads appear here after startup with the updated gateway. Choose one to add it for future starts.";
       const urlDetails = document.createElement("details");
       const urlHeading = document.createElement("summary"); urlHeading.textContent = "Add or edit LoRA download URLs";
-      urlDetails.appendChild(urlHeading); urlDetails.appendChild(label);
+      const urlHelp = document.createElement("p"); urlHelp.textContent = "Paste one direct LoRA download URL per line. All listed files download at the next Colab runtime start. Restart worker only restarts ComfyUI and does not rerun these downloads.";
+      urlDetails.appendChild(urlHeading); urlDetails.appendChild(urlHelp); urlDetails.appendChild(label);
       section.appendChild(heading); section.appendChild(savedLabel); section.appendChild(savedHelp); section.appendChild(urlDetails);
       section.appendChild(drawer.root.querySelector(".rgm-workflow-lora-controls")!);
       settingsRoot.appendChild(section);
@@ -536,6 +543,13 @@ export function setup(ctx: SpindleFrontendContext) {
     send("automation_start", { choice: { accelerator, shape, confirmNonDefault: nonDefault } });
   });
   drawer.root.querySelector(".rgm-stop")?.addEventListener("click", () => send("automation_stop"));
+  drawer.root.querySelector(".rgm-worker-restart")?.addEventListener("click", () => {
+    if (window.confirm("Restart only the ComfyUI worker? The Colab runtime and tunnel will stay running. Wait for active generations to finish first.")) {
+      automationStatus.dataset.tone = "unknown";
+      automationStatus.textContent = "Restarting ComfyUI worker; the Colab runtime and tunnel will remain running...";
+      send("automation_worker_restart");
+    }
+  });
   drawer.root.querySelector(".rgm-force-stop")?.addEventListener("click", () => {
     if (window.confirm("Force stop this Colab runtime even if work is active or its status is unknown?")) {
       send("automation_stop", { force: true });
@@ -872,6 +886,13 @@ export function setup(ctx: SpindleFrontendContext) {
         gateway_model_cache_update_required: "The gateway must be updated before starting this model. No runtime was allocated.",
         gateway_workbook_update_required: "The gateway must support extension-supplied workbooks before Colab can start. No runtime was allocated.",
         gateway_lora_update_required: "The gateway must be updated before the saved Civitai token can be used for LoRA downloads. No runtime was allocated.",
+        worker_busy: "Wait for all image generations to finish before restarting the worker.",
+        worker_restart_in_progress: "A worker restart is already in progress.",
+        jupyter_unavailable: "The notebook control connection is unavailable. Check runtime status and try again when Jupyter is connected.",
+        jupyter_disconnected: "The notebook control connection dropped. Check runtime status before retrying.",
+        worker_control_unavailable: "This runtime's notebook lacks worker restart control. Update the workbook and restart the Colab runtime once.",
+        worker_unreachable: "ComfyUI is not responding, so the gateway could not verify that its queue is idle.",
+        worker_restart_timeout: "ComfyUI did not become healthy within three minutes. The Colab runtime is still running; check runtime status.",
       };
       if (payload.action === "automation_start" && payload.error === "bootstrap_result_pending") {
         automationStatus.dataset.tone = "unknown";
@@ -906,6 +927,12 @@ export function setup(ctx: SpindleFrontendContext) {
       automationStatus.dataset.tone = result.status === "failed" || result.workerHealthy === false ? "bad" : "unknown";
       const display = result.status ?? result.state ?? (result.recovered ? "allocation recovered" : result.saved ? "saved" : result.confirmed ? "stopped" : "updated");
       automationStatus.textContent = `${payload.action}: ${display}${result.error ? ` (${result.error})` : ""}${result.workerHealthy === true ? " — worker healthy" : result.workerHealthy === false ? " — worker health check failed" : ""}`;
+      if (payload.action === "automation_worker_restart") {
+        automationStatus.dataset.tone = result.workerHealthy ? "ok" : "bad";
+        automationStatus.textContent = result.workerHealthy
+          ? "ComfyUI worker restarted and healthy. Colab runtime and tunnel stayed running."
+          : "ComfyUI worker restart did not complete. Check runtime status.";
+      }
       if (payload.action === "automation_poll" && result.status === "running") automationStatus.textContent = "Colab startup is still in progress. Checking again in 10 seconds.";
       if (payload.action === "automation_poll" && result.status === "finished" && result.workerHealthy === true) automationStatus.textContent = "Colab is ready; worker is healthy.";
       if (payload.action === "automation_poll" && result.status === "finished" && result.loraFailed?.length) {

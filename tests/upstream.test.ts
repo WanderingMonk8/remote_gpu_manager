@@ -7,6 +7,9 @@
  */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import type { Subprocess } from "bun";
+import { existsSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const PORT_BASE = 20100 + (process.pid % 200);
 const MOCK_A = PORT_BASE;
@@ -164,4 +167,47 @@ describe("adoption actually repoints the proxy", () => {
     const res = await fetch(`${base()}/system_stats`);
     expect(res.status).toBe(200);
   });
+});
+
+test("restores the adopted worker URL and Basic Auth after a gateway restart", async () => {
+  const port = GW + 4;
+  const stateFile = join(tmpdir(), `rgm-upstream-${crypto.randomUUID()}.json`);
+  const at = `http://127.0.0.1:${port}`;
+  const spawn = (upstream: string, basicAuth: string) => Bun.spawn(["bun", "host-gateway/gateway.ts"], {
+    env: {
+      ...process.env,
+      GATEWAY_PORT: String(port),
+      GATEWAY_UPSTREAM: upstream,
+      GATEWAY_BASIC_AUTH: basicAuth,
+      GATEWAY_CONTROL_TOKEN: TOKEN,
+      GATEWAY_UPSTREAM_ALLOW: "127.0.0.1",
+      GATEWAY_UPSTREAM_ALLOW_HTTP: "1",
+      GATEWAY_UPSTREAM_STATE_FILE: stateFile,
+    },
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  let restarted: Subprocess | null = null;
+  try {
+    restarted = spawn(`http://127.0.0.1:${MOCK_A}`, `${USER}:${PASS}`);
+    await waitFor(async () => (await fetch(`${at}/system_stats`)).ok);
+    const put = await adopt(`http://127.0.0.1:${MOCK_B}`, `${USER}:${PASS}`, at);
+    expect(put.status).toBe(200);
+    restarted.kill("SIGKILL");
+    await restarted.exited;
+
+    restarted = spawn(`http://127.0.0.1:${MOCK_A}`, "");
+    await waitFor(async () => {
+      const response = await fetch(`${at}/system_stats`);
+      if (!response.ok) return false;
+      const body = (await response.json()) as any;
+      return body.system.comfyui_version === "mock-b";
+    });
+    const current = (await (await fetch(`${at}/gateway/v1/upstream`, { headers: auth })).json()) as any;
+    expect(current.upstream).toBe(`http://127.0.0.1:${MOCK_B}`);
+    expect(current.auth).toBe(true);
+  } finally {
+    restarted?.kill("SIGKILL");
+    if (existsSync(stateFile)) unlinkSync(stateFile);
+  }
 });

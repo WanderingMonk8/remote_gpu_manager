@@ -130,6 +130,18 @@ const OBJECT_INFO: Record<string, unknown> = {
     },
     display_name: "LoraLoaderModelOnly",
   },
+  LoraLoader: {
+    input: {
+      required: {
+        model: ["MODEL"],
+        clip: ["CLIP"],
+        lora_name: [["test_lora_v1.safetensors"]],
+        strength_model: ["FLOAT", { min: -10, max: 10 }],
+        strength_clip: ["FLOAT", { min: -10, max: 10 }],
+      },
+    },
+    display_name: "LoraLoader",
+  },
   CheckpointLoaderSimple: {
     input: { required: { ckpt_name: [["unused-for-moss.safetensors"]] } },
     display_name: "CheckpointLoaderSimple",

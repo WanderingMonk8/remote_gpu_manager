@@ -220,7 +220,7 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
           const imageToImage = payload.imageToImage === true;
           const seedvr2Nodes = seedvr2Enabled ? ["ImageScaleBy", "SeedVR2Preprocess", "SeedVR2Conditioning", "VAEEncode", "VAEDecode", "SeedVR2PostProcessing"] : [];
           const imageNodes = imageToImage ? ["LoadImage", "ImageScale", "VAEEncode"] : [];
-          const nodes = new Set(["UNETLoader", "CLIPLoader", "VAELoader", "LoraLoaderModelOnly", ...seedvr2Nodes, ...imageNodes, ...(shift !== null ? ["ModelSamplingAuraFlow"] : [])]);
+          const nodes = new Set(["UNETLoader", "CLIPLoader", "VAELoader", "LoraLoader", "LoraLoaderModelOnly", ...seedvr2Nodes, ...imageNodes, ...(shift !== null ? ["ModelSamplingAuraFlow"] : [])]);
           for (const node of nodes) {
             const response = await spindle.cors(`${DEFAULT_GATEWAY_URL}/object_info/${node}`, { method: "GET" });
             if (response.status !== 200) throw new Error("workflow_worker_unreachable");
@@ -253,6 +253,7 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
         }
         case "automation_status": result = await automation.status(userId); break;
         case "automation_recover": result = await automation.recover(userId); break;
+        case "automation_worker_restart": result = await automation.restartWorker(userId); break;
         case "automation_stop": result = await automation.stop(userId, payload.force === true); break;
         case "automation_idle_get": result = { minutes: await automation.getIdlePreference(userId) }; break;
         case "automation_idle": result = await automation.idle(userId, payload.minutes); break;

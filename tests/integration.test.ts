@@ -144,6 +144,9 @@ describe("allowlisted health/catalog paths", () => {
     expect(ok.status).toBe(200);
     const missing = await fetch(`${base()}/object_info/NotANode`);
     expect(missing.status).toBe(404);
+    const lora = await fetch(`${base()}/object_info/LoraLoader`);
+    expect(lora.status).toBe(200);
+    expect((await lora.json() as any).LoraLoader.input.required.strength_clip).toBeDefined();
   });
 });
 
