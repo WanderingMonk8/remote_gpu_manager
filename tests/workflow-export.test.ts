@@ -36,33 +36,45 @@ describe("worker workflow export", () => {
     const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
     data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors"]] } } };
     const graph = workflowFromInventory(data, { name: "moss/example.safetensors", weight: 0.65 });
-    expect(graph["100"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: "moss/example.safetensors", strength_model: 0.65 } });
-    expect(graph["7"].inputs.model).toEqual(["100", 0]);
+    expect(graph["900"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: "moss/example.safetensors", strength_model: 0.65 } });
+    expect(graph["100"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["900", 0], lora_name: "moss/example.safetensors", strength_model: 0 } });
+    expect(graph["7"].inputs.model).toEqual(["119", 0]);
     expect(() => workflowFromInventory(data, { name: "moss/missing.safetensors", weight: 1 })).toThrow("workflow_lora_missing");
     expect(() => workflowFromInventory(data, { name: "moss/example.safetensors", weight: 6 })).toThrow("workflow_lora_invalid");
     data.LoraLoaderModelOnly.input.required.lora_name[0].push("anima/wrong.safetensors");
     expect(() => workflowFromInventory(data, { name: "anima/wrong.safetensors", weight: 1 })).toThrow("workflow_lora_family_mismatch");
   });
-  test("exports an inert LoRA slot for Lumiverse native LoRA field mapping", () => {
+  test("exports a separate extension starter and twenty inert Lumiverse LoRA slots", () => {
     const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
     data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors", "anima/wrong.safetensors"]] } } };
-    const graph = workflowFromInventory(data);
-    expect(graph["100"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: "moss/example.safetensors", strength_model: 0 } });
-    expect(graph["7"].inputs.model).toEqual(["100", 0]);
+    const inertGraph = workflowFromInventory(data);
+    expect(inertGraph["900"]).toBeUndefined();
+    for (let slot = 0; slot < 20; slot++) expect(inertGraph[String(100 + slot)].inputs.strength_model).toBe(0);
+    expect(inertGraph["7"].inputs.model).toEqual(["119", 0]);
+
+    const graph = workflowFromInventory(data, { name: "moss/example.safetensors", weight: 0.65 });
+    for (let slot = 0; slot < 20; slot++) {
+      const id = String(100 + slot);
+      expect(graph[id].class_type).toBe("LoraLoaderModelOnly");
+      expect(graph[id].inputs.model).toEqual(slot === 0 ? ["900", 0] : [String(99 + slot), 0]);
+      expect(graph[id].inputs.lora_name).toBe("moss/example.safetensors");
+      expect(graph[id].inputs.strength_model).toBe(0);
+    }
+    expect(graph["7"].inputs.model).toEqual(["119", 0]);
   });
   test("refuses ambiguous checkpoints or families", () => {
     expect(() => workflowFromInventory(inventory(["one", "two"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]))).toThrow("workflow_model_ambiguous");
     expect(() => workflowFromInventory(inventory(["one"], [], []))).toThrow("workflow_family_ambiguous");
   });
-  test("adds the MOSS shift node after the selected LoRA, leaving defaults untouched", () => {
+  test("adds the MOSS shift node after the LoRA stack, leaving defaults untouched", () => {
     const data: Record<string, any> = inventory(["moss.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
     data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors"]] } } };
     data.ModelSamplingAuraFlow = { input: { required: {} } };
     const lora = { name: "moss/example.safetensors", weight: 1 };
     const graph = workflowFromInventory(data, lora, 5);
-    expect(graph["101"]).toEqual({ class_type: "ModelSamplingAuraFlow", inputs: { model: ["100", 0], shift: 5 } });
-    expect(graph["7"].inputs.model).toEqual(["101", 0]);
-    expect(workflowFromInventory(data, lora)["101"]).toBeUndefined();
+    expect(graph["120"]).toEqual({ class_type: "ModelSamplingAuraFlow", inputs: { model: ["119", 0], shift: 5 } });
+    expect(graph["7"].inputs.model).toEqual(["120", 0]);
+    expect(workflowFromInventory(data, lora)["120"]).toBeUndefined();
     expect(() => workflowFromInventory(data, lora, -1)).toThrow("workflow_shift_invalid");
     const anima = inventory(["anima"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]);
     expect(() => workflowFromInventory(anima, undefined, 5)).toThrow("workflow_shift_moss_only");

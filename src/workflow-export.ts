@@ -2,6 +2,7 @@
 export type WorkflowLora = { name: string; weight: number };
 export type SeedVR2Settings = { enabled: boolean; model: string; scale: number };
 const SEEDVR2_MODELS = ["seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors"];
+const WORKFLOW_LORA_SLOTS = 20;
 export function validateSeedVR2Settings(value: SeedVR2Settings): SeedVR2Settings {
   if (!value || typeof value.enabled !== "boolean" || typeof value.model !== "string" || !SEEDVR2_MODELS.includes(value.model) ||
       typeof value.scale !== "number" || ![1.5, 2, 3, 4].includes(value.scale)) throw new Error("workflow_seedvr2_invalid");
@@ -63,30 +64,42 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
   }
   if (lora.name || info.LoraLoaderModelOnly) {
     const options = workerLoraOptions(info);
+    const compatible = options.find(name => {
+      const normalized = name.replace(/\\/g, "/");
+      return !normalized.startsWith("moss/") && !normalized.startsWith("anima/") || normalized.startsWith(`${prefix}/`);
+    });
     let loraName = lora.name;
     let strength = lora.weight;
     if (loraName) {
       if (!options.includes(loraName)) throw new Error("workflow_lora_missing");
       const normalized = loraName.replace(/\\/g, "/");
       if ((normalized.startsWith("moss/") || normalized.startsWith("anima/")) && !normalized.startsWith(`${prefix}/`)) throw new Error("workflow_lora_family_mismatch");
-    } else {
-      // Keep an inert model-only loader in the exported graph so Lumiverse can
-      // map its native LoRA name/strength controls onto existing workflow fields.
-      const compatible = options.find(name => {
-        const normalized = name.replace(/\\/g, "/");
-        return !normalized.startsWith("moss/") && !normalized.startsWith("anima/") || normalized.startsWith(`${prefix}/`);
-      });
-      if (compatible) { loraName = compatible; strength = 0; }
     }
     if (loraName) {
-      graph["100"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: loraName, strength_model: strength } };
-      graph["7"].inputs.model = ["100", 0];
+      // This is controlled by the extension's starter-LoRA setting. Keep it
+      // separate from the twenty native Lumiverse stack slots below.
+      graph["900"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: loraName, strength_model: strength } };
+    }
+    const nativeLoraName = compatible ?? loraName;
+    if (nativeLoraName) {
+      // Keep twenty ordered slots so Lumiverse can map its native LoRA stack.
+      // Unused slots use a valid installed filename at zero strength.
+      for (let slot = 0; slot < WORKFLOW_LORA_SLOTS; slot++) {
+        const id = String(100 + slot);
+        const previousModel: [string, number] = slot === 0 ? (loraName ? ["900", 0] : ["1", 0]) : [String(99 + slot), 0];
+        graph[id] = {
+          class_type: "LoraLoaderModelOnly",
+          inputs: { model: previousModel, lora_name: nativeLoraName, strength_model: 0 },
+        };
+      }
+      graph["7"].inputs.model = [String(99 + WORKFLOW_LORA_SLOTS), 0];
     }
   }
   if (shift !== null) {
     if (!info.ModelSamplingAuraFlow) throw new Error("workflow_shift_node_missing");
-    graph["101"] = { class_type: "ModelSamplingAuraFlow", inputs: { model: graph["7"].inputs.model, shift } };
-    graph["7"].inputs.model = ["101", 0];
+    const shiftNode = String(100 + WORKFLOW_LORA_SLOTS);
+    graph[shiftNode] = { class_type: "ModelSamplingAuraFlow", inputs: { model: graph["7"].inputs.model, shift } };
+    graph["7"].inputs.model = [shiftNode, 0];
   }
   if (seedvr2?.enabled) {
     validateSeedVR2Settings(seedvr2);

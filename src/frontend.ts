@@ -117,7 +117,7 @@ export function setup(ctx: SpindleFrontendContext) {
         <p class="rgm-workbook-settings-status" role="status">Loading saved settings...</p>
         <div class="rgm-workflow-lora-controls">
           <p><strong>LoRA in downloaded workflow</strong></p>
-          <p>When a compatible LoRA is installed, the downloaded workflow includes one inactive LoRA node. Map Lumiverse's native LoRA name and strength fields to that node; choosing a LoRA here sets the starter's default. Download URLs above install files but do not select them.</p>
+          <p>When compatible LoRAs are installed, the downloaded workflow includes twenty chained Lumiverse slots, #100–#119, all starting at zero strength. Map those slots in order. The extension-selected starter LoRA uses separate node #900; leave it unmapped in Lumiverse. Download URLs above install files but do not select them.</p>
           <button class="rgm-workflow-lora-refresh" type="button">Load installed LoRAs</button>
           <label>LoRA<select class="rgm-workflow-lora" disabled><option value="">None</option></select></label>
           <label>LoRA weight<input class="rgm-workflow-lora-weight" type="number" min="-5" max="5" step="0.05" value="1" disabled /></label>
