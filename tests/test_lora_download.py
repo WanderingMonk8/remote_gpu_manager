@@ -15,6 +15,14 @@ class FakeResponse:
 
 
 class LoraDownloads(unittest.TestCase):
+    def test_worker_installs_an_internal_placeholder_without_notebook_outputs(self):
+        notebook = json.loads((Path(__file__).resolve().parents[1] / "Unified_MOSS_Anima_Colab_Studio_Tailscale_Final.ipynb").read_text(encoding="utf8"))
+        self.assertFalse(any(cell.get("outputs") for cell in notebook["cells"]))
+        source = next("".join(cell["source"]) for cell in notebook["cells"] if "INSTALL_ANIMA_ADAPTER and not ADAPTER.exists()" in "".join(cell.get("source", [])))
+        self.assertIn("from safetensors.numpy import save_file", source)
+        self.assertIn("MODELS/'loras'/'__lumiverse_internal_placeholder__.safetensors'", source)
+        self.assertIn("np.zeros((1,), dtype=np.float32)", source)
+
     def test_civitai_hosts_receive_token_and_other_hosts_do_not(self):
         notebook = json.loads((Path(__file__).resolve().parents[1] / "Unified_MOSS_Anima_Colab_Studio_Tailscale_Final.ipynb").read_text(encoding="utf8"))
         source = next("".join(cell["source"]) for cell in notebook["cells"] if any("def _install_lora" in line for line in cell.get("source", [])))

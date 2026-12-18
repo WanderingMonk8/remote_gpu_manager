@@ -117,7 +117,7 @@ export function setup(ctx: SpindleFrontendContext) {
         <p class="rgm-workbook-settings-status" role="status">Loading saved settings...</p>
         <div class="rgm-workflow-lora-controls">
           <p><strong>LoRA in downloaded workflow</strong></p>
-          <p>When compatible LoRAs are installed, the downloaded workflow includes twenty chained Lumiverse slots, #100–#119, all starting at zero strength. Map those slots in order. The extension-selected starter LoRA uses separate node #900; leave it unmapped in Lumiverse. Download URLs above install files but do not select them.</p>
+          <p>The downloaded workflow includes twenty chained Lumiverse slots, #100–#119, even when no user LoRAs are installed; they start at zero strength. Map those slots in order. The extension-selected starter LoRA uses separate node #900; leave it unmapped in Lumiverse. Download URLs above install files but do not select them.</p>
           <button class="rgm-workflow-lora-refresh" type="button">Load installed LoRAs</button>
           <label>LoRA<select class="rgm-workflow-lora" disabled><option value="">None</option></select></label>
           <label>LoRA weight<input class="rgm-workflow-lora-weight" type="number" min="-5" max="5" step="0.05" value="1" disabled /></label>
@@ -672,7 +672,7 @@ export function setup(ctx: SpindleFrontendContext) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         const loraSlotsStatus = payload.result.loraSlotsIncluded
           ? " Twenty Lumiverse LoRA slots are included (nodes 100–119)."
-          : " No Lumiverse LoRA slots were added because this worker has no installed LoRA compatible with the active model family. Install a compatible LoRA, then download the workflow again.";
+          : " This worker did not expose the ComfyUI LoRA loader, so Lumiverse LoRA slots could not be included.";
         workflowDownloadStatus.textContent = payload.result.imageToImage
           ? `Image-to-image workflow downloaded. Import it into Lumiverse, map Initial / Reference image to LoadImage image, and map Width / Height to ImageScale.${loraSlotsStatus}`
           : `Text-to-image workflow downloaded. Import it into Lumiverse and set your generation values there.${loraSlotsStatus}`;

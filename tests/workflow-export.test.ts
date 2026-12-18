@@ -1,5 +1,5 @@
 ﻿import { describe, expect, test } from "bun:test";
-import { workflowFromInventory } from "../src/workflow-export";
+import { WORKFLOW_LORA_PLACEHOLDER, workerLoraOptions, workflowFromInventory } from "../src/workflow-export";
 
 const inventory = (models: string[], encoder: string[], vae: string[]) => ({
   UNETLoader: { input: { required: { unet_name: [models] } } },
@@ -34,10 +34,10 @@ describe("worker workflow export", () => {
   });
   test("inserts the selected installed LoRA and weight into the starter graph", () => {
     const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
-    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors"]] } } };
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors", WORKFLOW_LORA_PLACEHOLDER]] } } };
     const graph = workflowFromInventory(data, { name: "moss/example.safetensors", weight: 0.65 });
     expect(graph["900"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["1", 0], lora_name: "moss/example.safetensors", strength_model: 0.65 } });
-    expect(graph["100"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["900", 0], lora_name: "moss/example.safetensors", strength_model: 0 } });
+    expect(graph["100"]).toEqual({ class_type: "LoraLoaderModelOnly", inputs: { model: ["900", 0], lora_name: WORKFLOW_LORA_PLACEHOLDER, strength_model: 0 } });
     expect(graph["7"].inputs.model).toEqual(["119", 0]);
     expect(() => workflowFromInventory(data, { name: "moss/missing.safetensors", weight: 1 })).toThrow("workflow_lora_missing");
     expect(() => workflowFromInventory(data, { name: "moss/example.safetensors", weight: 6 })).toThrow("workflow_lora_invalid");
@@ -46,10 +46,13 @@ describe("worker workflow export", () => {
   });
   test("exports a separate extension starter and twenty inert Lumiverse LoRA slots", () => {
     const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
-    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors", "anima/wrong.safetensors"]] } } };
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors", "anima/wrong.safetensors", WORKFLOW_LORA_PLACEHOLDER]] } } };
     const inertGraph = workflowFromInventory(data);
     expect(inertGraph["900"]).toBeUndefined();
-    for (let slot = 0; slot < 20; slot++) expect(inertGraph[String(100 + slot)].inputs.strength_model).toBe(0);
+    for (let slot = 0; slot < 20; slot++) {
+      expect(inertGraph[String(100 + slot)].inputs.strength_model).toBe(0);
+      expect(inertGraph[String(100 + slot)].inputs.lora_name).toBe(WORKFLOW_LORA_PLACEHOLDER);
+    }
     expect(inertGraph["7"].inputs.model).toEqual(["119", 0]);
 
     const graph = workflowFromInventory(data, { name: "moss/example.safetensors", weight: 0.65 });
@@ -57,14 +60,14 @@ describe("worker workflow export", () => {
       const id = String(100 + slot);
       expect(graph[id].class_type).toBe("LoraLoaderModelOnly");
       expect(graph[id].inputs.model).toEqual(slot === 0 ? ["900", 0] : [String(99 + slot), 0]);
-      expect(graph[id].inputs.lora_name).toBe("moss/example.safetensors");
+      expect(graph[id].inputs.lora_name).toBe(WORKFLOW_LORA_PLACEHOLDER);
       expect(graph[id].inputs.strength_model).toBe(0);
     }
     expect(graph["7"].inputs.model).toEqual(["119", 0]);
   });
   test("includes the same twenty LoRA fields in text-to-image and image-to-image exports", () => {
     const data: Record<string, any> = inventory(["Anima-Turbo-v1.2.safetensors"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]);
-    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["anima/example.safetensors"]] } } };
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [[WORKFLOW_LORA_PLACEHOLDER]] } } };
     for (const node of ["LoadImage", "ImageScale", "VAEEncode"]) data[node] = {};
 
     const textToImage = workflowFromInventory(data);
@@ -73,7 +76,7 @@ describe("worker workflow export", () => {
       for (let slot = 0; slot < 20; slot++) {
         const id = String(100 + slot);
         expect(graph[id].class_type).toBe("LoraLoaderModelOnly");
-        expect(graph[id].inputs.lora_name).toBe("anima/example.safetensors");
+        expect(graph[id].inputs.lora_name).toBe(WORKFLOW_LORA_PLACEHOLDER);
         expect(graph[id].inputs.strength_model).toBe(0);
       }
       expect(graph["7"].inputs.model).toEqual(["119", 0]);
@@ -82,13 +85,23 @@ describe("worker workflow export", () => {
     expect(imageToImage["12"].class_type).toBe("VAEEncode");
     expect(imageToImage["7"].inputs.latent_image).toEqual(["12", 0]);
   });
+  test("uses the internal placeholder when no real LoRA is installed and hides it from starter choices", () => {
+    const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [[WORKFLOW_LORA_PLACEHOLDER]] } } };
+    expect(workerLoraOptions(data)).toEqual([]);
+    const graph = workflowFromInventory(data);
+    expect(graph["900"]).toBeUndefined();
+    expect(graph["100"].inputs).toMatchObject({ lora_name: WORKFLOW_LORA_PLACEHOLDER, strength_model: 0 });
+    expect(graph["119"].inputs).toMatchObject({ lora_name: WORKFLOW_LORA_PLACEHOLDER, strength_model: 0 });
+    expect(() => workflowFromInventory({ ...data, LoraLoaderModelOnly: { input: { required: { lora_name: [[]] } } } })).toThrow("workflow_lora_placeholder_missing");
+  });
   test("refuses ambiguous checkpoints or families", () => {
     expect(() => workflowFromInventory(inventory(["one", "two"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]))).toThrow("workflow_model_ambiguous");
     expect(() => workflowFromInventory(inventory(["one"], [], []))).toThrow("workflow_family_ambiguous");
   });
   test("adds the MOSS shift node after the LoRA stack, leaving defaults untouched", () => {
     const data: Record<string, any> = inventory(["moss.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
-    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors"]] } } };
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/example.safetensors", WORKFLOW_LORA_PLACEHOLDER]] } } };
     data.ModelSamplingAuraFlow = { input: { required: {} } };
     const lora = { name: "moss/example.safetensors", weight: 1 };
     const graph = workflowFromInventory(data, lora, 5);
