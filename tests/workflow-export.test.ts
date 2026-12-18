@@ -62,6 +62,26 @@ describe("worker workflow export", () => {
     }
     expect(graph["7"].inputs.model).toEqual(["119", 0]);
   });
+  test("includes the same twenty LoRA fields in text-to-image and image-to-image exports", () => {
+    const data: Record<string, any> = inventory(["Anima-Turbo-v1.2.safetensors"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]);
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["anima/example.safetensors"]] } } };
+    for (const node of ["LoadImage", "ImageScale", "VAEEncode"]) data[node] = {};
+
+    const textToImage = workflowFromInventory(data);
+    const imageToImage = workflowFromInventory(data, undefined, null, undefined, true);
+    for (const graph of [textToImage, imageToImage]) {
+      for (let slot = 0; slot < 20; slot++) {
+        const id = String(100 + slot);
+        expect(graph[id].class_type).toBe("LoraLoaderModelOnly");
+        expect(graph[id].inputs.lora_name).toBe("anima/example.safetensors");
+        expect(graph[id].inputs.strength_model).toBe(0);
+      }
+      expect(graph["7"].inputs.model).toEqual(["119", 0]);
+    }
+    expect(textToImage["6"].class_type).toBe("EmptyLatentImage");
+    expect(imageToImage["12"].class_type).toBe("VAEEncode");
+    expect(imageToImage["7"].inputs.latent_image).toEqual(["12", 0]);
+  });
   test("refuses ambiguous checkpoints or families", () => {
     expect(() => workflowFromInventory(inventory(["one", "two"], ["qwen_3_06b_base.safetensors"], ["qwen_image_vae.safetensors"]))).toThrow("workflow_model_ambiguous");
     expect(() => workflowFromInventory(inventory(["one"], [], []))).toThrow("workflow_family_ambiguous");

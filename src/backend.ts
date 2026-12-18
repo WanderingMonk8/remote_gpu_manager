@@ -228,7 +228,8 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
             try { data = JSON.parse(response.body); } catch { throw new Error("workflow_inventory_invalid"); }
             inventory[node] = data?.[node];
           }
-          result = { workflow: workflowFromInventory(inventory, lora, shift, { enabled: seedvr2Enabled, model: String(settings.SEEDVR2_MODEL), scale: Number(settings.SEEDVR2_SCALE) }, imageToImage), imageToImage };
+          const workflow = workflowFromInventory(inventory, lora, shift, { enabled: seedvr2Enabled, model: String(settings.SEEDVR2_MODEL), scale: Number(settings.SEEDVR2_SCALE) }, imageToImage);
+          result = { workflow, imageToImage, loraSlotsIncluded: Object.hasOwn(workflow, "100") };
           break;
         }
         case "automation_workbook_info":

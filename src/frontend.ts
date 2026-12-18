@@ -670,9 +670,12 @@ export function setup(ctx: SpindleFrontendContext) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a"); link.href = url; link.download = payload.result.imageToImage ? "worker-workflow-img2img-api.json" : "worker-workflow-api.json"; link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const loraSlotsStatus = payload.result.loraSlotsIncluded
+          ? " Twenty Lumiverse LoRA slots are included (nodes 100–119)."
+          : " No Lumiverse LoRA slots were added because this worker has no installed LoRA compatible with the active model family. Install a compatible LoRA, then download the workflow again.";
         workflowDownloadStatus.textContent = payload.result.imageToImage
-          ? "Image-to-image workflow downloaded. Import it into Lumiverse, map Initial / Reference image to LoadImage image, and map Width / Height to ImageScale."
-          : "Text-to-image workflow downloaded. Import it into Lumiverse and set your generation values there.";
+          ? `Image-to-image workflow downloaded. Import it into Lumiverse, map Initial / Reference image to LoadImage image, and map Width / Height to ImageScale.${loraSlotsStatus}`
+          : `Text-to-image workflow downloaded. Import it into Lumiverse and set your generation values there.${loraSlotsStatus}`;
       } else {
         const messages: Record<string, string> = {
           workflow_worker_unreachable: "Worker unavailable. Start Colab and wait until it is ready.",
