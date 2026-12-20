@@ -65,7 +65,9 @@ export function setup(ctx: SpindleFrontendContext) {
       <label>Kaggle worker URL<input class="rgm-kaggle-url" type="url" spellcheck="false" placeholder="https://…trycloudflare.com/random-path" /></label>
       <div class="rgm-actions"><button class="rgm-kaggle-connect rgm-primary" type="button">Connect Kaggle</button><button class="rgm-kaggle-forget" type="button">Forget saved URL</button></div>
       <div class="rgm-status rgm-kaggle-status" data-tone="unknown" role="status">Kaggle is not connected.</div>
-      <p>Set the Kaggle ComfyUI connection API URL once to <code>http://127.0.0.1:8189/kaggle</code>, then import the API workflow. Each successful check updates this dedicated gateway route automatically; the root Colab route stays unchanged.</p>
+      <p>Set the Kaggle ComfyUI connection API URL once to <code>http://127.0.0.1:8189/kaggle</code>. After connecting, load Kaggle LoRAs and download a workflow from the Kaggle worker so the exported node inventory matches its selected model.</p>
+      <div class="rgm-actions"><button class="rgm-kaggle-lora-refresh" type="button">Load installed LoRAs from Kaggle</button><button class="rgm-kaggle-workflow-download" type="button">Download Kaggle text-to-image workflow</button><button class="rgm-kaggle-workflow-img2img-download" type="button">Download Kaggle image-to-image workflow</button></div>
+      <p class="rgm-kaggle-workflow-status" role="status">Connect the Kaggle worker before downloading its workflow.</p>
       <h3>Colab automation</h3>
       <p class="rgm-workbook-status" role="status">Checking workbook revision...</p>
       <p>Credentials are saved in your encrypted enclave. Starting allocates a Colab runtime; stop it when finished.</p>
@@ -611,14 +613,22 @@ export function setup(ctx: SpindleFrontendContext) {
   });
   drawer.root.querySelector(".rgm-runtime-status")?.addEventListener("click", () => { send("automation_status"); });
   const workflowDownloadStatus = drawer.root.querySelector(".rgm-workflow-download-status") as HTMLParagraphElement;
-  const requestWorkflowDownload = (imageToImage: boolean) => {
-    if (!workflowLoraSaved) { workflowDownloadStatus.textContent = "Wait for the LoRA setting to save or correct its value."; return; }
-    if (!workflowShiftSaved) { workflowDownloadStatus.textContent = "Wait for the shift setting to save or correct its value."; return; }
-    workflowDownloadStatus.textContent = imageToImage ? "Preparing an image-to-image workflow..." : "Preparing a text-to-image workflow...";
-    send("automation_workflow_download", { imageToImage });
+  const kaggleWorkflowStatus = drawer.root.querySelector(".rgm-kaggle-workflow-status") as HTMLParagraphElement;
+  const requestWorkflowDownload = (imageToImage: boolean, provider: "colab" | "kaggle" = "colab") => {
+    const status = provider === "kaggle" ? kaggleWorkflowStatus : workflowDownloadStatus;
+    if (!workflowLoraSaved) { status.textContent = "Wait for the LoRA setting to save or correct its value."; return; }
+    if (!workflowShiftSaved) { status.textContent = "Wait for the shift setting to save or correct its value."; return; }
+    status.textContent = imageToImage ? "Preparing an image-to-image workflow..." : "Preparing a text-to-image workflow...";
+    send("automation_workflow_download", { imageToImage, provider });
   };
   drawer.root.querySelector(".rgm-workflow-download")?.addEventListener("click", () => requestWorkflowDownload(false));
   drawer.root.querySelector(".rgm-workflow-img2img-download")?.addEventListener("click", () => requestWorkflowDownload(true));
+  drawer.root.querySelector(".rgm-kaggle-workflow-download")?.addEventListener("click", () => requestWorkflowDownload(false, "kaggle"));
+  drawer.root.querySelector(".rgm-kaggle-workflow-img2img-download")?.addEventListener("click", () => requestWorkflowDownload(true, "kaggle"));
+  drawer.root.querySelector(".rgm-kaggle-lora-refresh")?.addEventListener("click", () => {
+    workflowLoraStatus.textContent = "Checking installed Kaggle LoRAs...";
+    send("automation_workflow_lora_options", { provider: "kaggle" });
+  });
   urlInput?.addEventListener("change", () => {
     if (urlInput.value.trim()) ctx.sendToBackend({ type: "set_gateway_url", url: urlInput.value.trim() });
   });
@@ -814,7 +824,7 @@ export function setup(ctx: SpindleFrontendContext) {
           : `Text-to-image workflow downloaded. Import it into Lumiverse and set your generation values there.${loraSlotsStatus}`;
       } else {
         const messages: Record<string, string> = {
-          workflow_worker_unreachable: "Worker unavailable. Start Colab and wait until it is ready.",
+          workflow_worker_unreachable: "Worker unavailable. Start the selected Colab or Kaggle worker and wait until it is ready.",
           workflow_model_ambiguous: "The worker has zero or multiple checkpoints, so its model cannot be identified safely.",
           workflow_family_ambiguous: "The worker's model family cannot be identified safely.",
           workflow_lora_missing: "The saved LoRA is not installed on this worker. Load installed LoRAs and choose another.",
@@ -824,7 +834,8 @@ export function setup(ctx: SpindleFrontendContext) {
           workflow_shift_node_missing: "The worker does not provide ModelSamplingAuraFlow. Update ComfyUI or clear the shift setting.",
           workflow_img2img_nodes_missing: "The worker is missing LoadImage, ImageScale, or VAEEncode nodes required for image-to-image.",
         };
-        workflowDownloadStatus.textContent = messages[payload.error] ?? "Could not create a workflow from this worker.";
+        const status = payload.provider === "kaggle" ? kaggleWorkflowStatus : workflowDownloadStatus;
+        status.textContent = messages[payload.error] ?? "Could not create a workflow from this worker.";
       }
       return;
     }

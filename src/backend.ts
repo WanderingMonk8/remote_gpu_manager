@@ -287,12 +287,15 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
         case "automation_workflow_shift_get": result = { shift: await automation.getWorkflowShift(userId) }; break;
         case "automation_workflow_shift_save": await automation.saveWorkflowShift(userId, payload.shift); result = { saved: true }; break;
         case "automation_workflow_lora_options": {
-          const response = await spindle.cors(`${DEFAULT_GATEWAY_URL}/object_info/LoraLoaderModelOnly`, { method: "GET" });
+          const workerRoute = payload.provider === "kaggle" ? "/kaggle" : "";
+          const response = await spindle.cors(`${DEFAULT_GATEWAY_URL}${workerRoute}/object_info/LoraLoaderModelOnly`, { method: "GET" });
           if (response.status !== 200) throw new Error("workflow_worker_unreachable");
           let data: any; try { data = JSON.parse(response.body); } catch { throw new Error("workflow_lora_inventory_invalid"); }
           result = { options: workerLoraOptions(data), failures: await automation.getLoraFailures(userId) }; break;
         }
         case "automation_workflow_download": {
+          const workerRoute = payload.provider === "kaggle" ? "/kaggle" : "";
+          const provider = workerRoute ? "kaggle" : "colab";
           const inventory: Record<string, unknown> = {};
           const lora = await automation.getWorkflowLora(userId);
           const shift = await automation.getWorkflowShift(userId);
@@ -303,14 +306,14 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
           const imageNodes = imageToImage ? ["LoadImage", "ImageScale", "VAEEncode"] : [];
           const nodes = new Set(["UNETLoader", "CLIPLoader", "VAELoader", "LoraLoader", "LoraLoaderModelOnly", ...seedvr2Nodes, ...imageNodes, ...(shift !== null ? ["ModelSamplingAuraFlow"] : [])]);
           for (const node of nodes) {
-            const response = await spindle.cors(`${DEFAULT_GATEWAY_URL}/object_info/${node}`, { method: "GET" });
+            const response = await spindle.cors(`${DEFAULT_GATEWAY_URL}${workerRoute}/object_info/${node}`, { method: "GET" });
             if (response.status !== 200) throw new Error("workflow_worker_unreachable");
             let data: any;
             try { data = JSON.parse(response.body); } catch { throw new Error("workflow_inventory_invalid"); }
             inventory[node] = data?.[node];
           }
           const workflow = workflowFromInventory(inventory, lora, shift, { enabled: seedvr2Enabled, model: String(settings.SEEDVR2_MODEL), scale: Number(settings.SEEDVR2_SCALE) }, imageToImage);
-          result = { workflow, imageToImage, loraSlotsIncluded: Object.hasOwn(workflow, "100") };
+          result = { workflow, imageToImage, provider, loraSlotsIncluded: Object.hasOwn(workflow, "100") };
           break;
         }
         case "automation_workbook_info":
@@ -344,7 +347,8 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
     } catch (err) {
       const message = (err as Error)?.message ?? "automation_failed";
       spindle.sendToFrontend({ type: "automation_error", action: payload.type,
-        error: /^[a-z_]+$/.test(message) ? message : "automation_failed" }, userId);
+        error: /^[a-z_]+$/.test(message) ? message : "automation_failed",
+        ...(payload.type === "automation_workflow_download" ? { provider: payload.provider === "kaggle" ? "kaggle" : "colab" } : {}) }, userId);
     }
     return;
   }
