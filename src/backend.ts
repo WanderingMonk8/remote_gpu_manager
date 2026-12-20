@@ -13,10 +13,22 @@ import { workflowFromInventory, workerLoraOptions } from "./workflow-export";
 import { bundledWorkbook } from "./workbook";
 import { parseCivitaiUrl, parseCivitaiVersion } from "./civitai";
 import { GoogleReconnect } from "./google-reconnect";
-import { probeKaggleWorker } from "./kaggle";
+import { probeKaggleWorker, validateKaggleWorkerUrl } from "./kaggle";
+import { callKaggleMcp, startKaggleSession, stopKaggleSession, validateKaggleSessionConfig, type KaggleMcpCall } from "./kaggle-session";
 declare const spindle: import("lumiverse-spindle-types").SpindleAPI;
 
 const DEFAULT_GATEWAY_URL = "http://127.0.0.1:8189";
+const KAGGLE_WORKER_URL_KEY = "kaggle-worker-url-v1";
+const KAGGLE_SESSION_CONFIG_KEY = "kaggle-session-config-v1";
+
+const kaggleMcpCall: KaggleMcpCall = (token, name, request) => callKaggleMcp(token, name, request, async (url, init) => {
+  const response = await spindle.cors(String(url), {
+    method: init?.method ?? "POST",
+    headers: init?.headers as Record<string, string> | undefined,
+    body: typeof init?.body === "string" ? init.body : undefined,
+  });
+  return new Response(response.body, { status: response.status });
+});
 
 const automation = new AutomationController(
   { get: (key, user) => spindle.enclave.get(key, user), put: (key, value, user) => spindle.enclave.put(key, value, user), delete: async (key, user) => { await spindle.enclave.delete(key, user); } },
@@ -102,7 +114,71 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
       let result: unknown;
       switch (payload.type) {
         case "automation_kaggle_connect": {
-          result = await probeKaggleWorker(payload.url, url => spindle.cors(url, { method: "GET" }));
+          const url = validateKaggleWorkerUrl(payload.url);
+          result = await probeKaggleWorker(url, endpoint => spindle.cors(endpoint, { method: "GET" }));
+          await automation.adoptKaggleWorker(userId, url);
+          await spindle.enclave.put(KAGGLE_WORKER_URL_KEY, url, userId);
+          break;
+        }
+        case "automation_kaggle_url_get": {
+          const saved = await spindle.enclave.get(KAGGLE_WORKER_URL_KEY, userId);
+          let url = "";
+          if (saved) {
+            try { url = validateKaggleWorkerUrl(saved); } catch { url = ""; }
+          }
+          result = { url };
+          break;
+        }
+        case "automation_kaggle_url_forget": {
+          await automation.forgetKaggleWorker(userId);
+          await spindle.enclave.delete(KAGGLE_WORKER_URL_KEY, userId);
+          result = { cleared: true };
+          break;
+        }
+        case "automation_kaggle_session_config_get": {
+          const raw = await spindle.enclave.get(KAGGLE_SESSION_CONFIG_KEY, userId);
+          let saved: any = {};
+          try { saved = raw ? JSON.parse(raw) : {}; } catch { saved = {}; }
+          result = { slug: typeof saved.slug === "string" ? saved.slug : "", machineShape: typeof saved.machineShape === "string" ? saved.machineShape : "GPU_T4_X2", tokenSaved: typeof saved.token === "string" && saved.token.length > 0, running: saved.sessionActive === true };
+          break;
+        }
+        case "automation_kaggle_session_config_save": {
+          const raw = await spindle.enclave.get(KAGGLE_SESSION_CONFIG_KEY, userId);
+          let previous: any = {};
+          try { previous = raw ? JSON.parse(raw) : {}; } catch { previous = {}; }
+          const token = typeof payload.token === "string" && payload.token.trim() ? payload.token.trim() : previous.token;
+          const config = validateKaggleSessionConfig({ token, slug: payload.slug, machineShape: payload.machineShape });
+          await spindle.enclave.put(KAGGLE_SESSION_CONFIG_KEY, JSON.stringify({ ...config, ...(previous.sessionActive === true ? { sessionActive: true } : {}), ...(Number.isSafeInteger(previous.sessionId) ? { sessionId: previous.sessionId } : {}) }), userId);
+          result = { saved: true, tokenSaved: true, slug: config.slug, machineShape: config.machineShape };
+          break;
+        }
+        case "automation_kaggle_session_start": {
+          const raw = await spindle.enclave.get(KAGGLE_SESSION_CONFIG_KEY, userId);
+          if (!raw) throw new Error("kaggle_session_config_missing");
+          const saved = JSON.parse(raw);
+          if (saved?.sessionActive === true) throw new Error("kaggle_session_already_running");
+          const config = validateKaggleSessionConfig(saved);
+          const started = await startKaggleSession(config, kaggleMcpCall);
+          await spindle.enclave.put(KAGGLE_SESSION_CONFIG_KEY, JSON.stringify({ ...config, sessionActive: true, ...(started.sessionId ? { sessionId: started.sessionId } : {}) }), userId);
+          result = { started: true, sessionIdKnown: started.sessionId !== null, status: started.status, notebookUrl: `https://www.kaggle.com/code/${config.slug}` };
+          break;
+        }
+        case "automation_kaggle_session_stop": {
+          const raw = await spindle.enclave.get(KAGGLE_SESSION_CONFIG_KEY, userId);
+          if (!raw) throw new Error("kaggle_session_config_missing");
+          const saved = JSON.parse(raw);
+          if (!Number.isSafeInteger(saved?.sessionId) || saved.sessionId <= 0) throw new Error("kaggle_session_id_missing");
+          await stopKaggleSession(saved.token, saved.sessionId, kaggleMcpCall);
+          await spindle.enclave.put(KAGGLE_SESSION_CONFIG_KEY, JSON.stringify({ token: saved.token, slug: saved.slug, machineShape: saved.machineShape }), userId);
+          result = { stopped: true };
+          break;
+        }
+        case "automation_kaggle_session_tracking_clear": {
+          const raw = await spindle.enclave.get(KAGGLE_SESSION_CONFIG_KEY, userId);
+          if (!raw) throw new Error("kaggle_session_config_missing");
+          const saved = JSON.parse(raw);
+          await spindle.enclave.put(KAGGLE_SESSION_CONFIG_KEY, JSON.stringify({ token: saved.token, slug: saved.slug, machineShape: saved.machineShape }), userId);
+          result = { cleared: true };
           break;
         }
         case "automation_google_reconnect": {

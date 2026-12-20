@@ -70,6 +70,8 @@ beforeAll(async () => {
       GATEWAY_UPSTREAM: `http://127.0.0.1:${MOCK_PORT}`,
       GATEWAY_BASIC_AUTH: "lumiverse:test-secret",
       GATEWAY_CONTROL_TOKEN: CONTROL_TOKEN,
+      GATEWAY_UPSTREAM_ALLOW: "127.0.0.1",
+      GATEWAY_UPSTREAM_ALLOW_HTTP: "1",
     },
     stdout: "ignore",
     stderr: "ignore",
@@ -139,6 +141,25 @@ describe("allowlisted health/catalog paths", () => {
     expect(body.CLIPLoader.input.required.type[0]).toContain("moss_image");
   });
 
+  test("dedicated Kaggle path proxies the path-capability endpoint without Colab auth", async () => {
+    const token = "kaggle-test-capability-0123456789ABCDEFG";
+    const adopted = await fetch(`${base()}/gateway/v1/kaggle/upstream`, {
+      method: "PUT", headers: { Authorization: `Bearer ${CONTROL_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: `http://127.0.0.1:${MOCK_PORT}/${token}` }),
+    });
+    expect(adopted.status).toBe(200);
+    expect(await adopted.json()).toEqual({ configured: true });
+    const kaggle = await fetch(`${base()}/kaggle/system_stats`);
+    expect(kaggle.status).toBe(200);
+    expect((await kaggle.json() as any).system.comfyui_version).toBeDefined();
+    expect((await fetch(`${base()}/system_stats`)).status).toBe(200);
+    const cleared = await fetch(`${base()}/gateway/v1/kaggle/upstream`, {
+      method: "DELETE", headers: { Authorization: `Bearer ${CONTROL_TOKEN}` },
+    });
+    expect(cleared.status).toBe(200);
+    expect((await fetch(`${base()}/kaggle/system_stats`)).status).toBe(503);
+  });
+
   test("GET /object_info/UNETLoader works; unknown node gives 404", async () => {
     const ok = await fetch(`${base()}/object_info/UNETLoader`);
     expect(ok.status).toBe(200);
@@ -169,6 +190,53 @@ describe("deny-by-default", () => {
 });
 
 describe("generation lifecycle over gateway", () => {
+  test("Kaggle route proxies prompt, WebSocket, history, and image transfer", async () => {
+    const token = "kaggle-ws-capability-0123456789ABCDEFG";
+    const adopted = await fetch(`${base()}/gateway/v1/kaggle/upstream`, {
+      method: "PUT", headers: { Authorization: `Bearer ${CONTROL_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ url: `http://127.0.0.1:${MOCK_PORT}/${token}` }),
+    });
+    expect(adopted.status).toBe(200);
+    const clientId = "kaggle-client-1";
+    const wsUrl = `ws://127.0.0.1:${GW_PORT}/kaggle/ws?clientId=${clientId}`;
+    const events: Array<{ type: string; data?: any }> = [];
+    const wsDone = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Kaggle WS completion timed out")), 10_000);
+      const ws = new WebSocket(wsUrl);
+      ws.addEventListener("message", event => {
+        const msg = JSON.parse(String(event.data));
+        events.push(msg);
+        if (msg.type === "executing" && msg.data?.node === null) {
+          clearTimeout(timer);
+          ws.close();
+          resolve();
+        }
+      });
+      ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("Kaggle WS error")); });
+    });
+    const submit = await fetch(`${base()}/kaggle/prompt`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: mossWorkflow, client_id: clientId }),
+    });
+    expect(submit.status).toBe(200);
+    const { prompt_id } = await submit.json() as { prompt_id: string };
+    await wsDone;
+    expect(events.some(event => event.type === "executing" && event.data?.node === "7")).toBe(true);
+    let history: any = {};
+    for (let i = 0; i < 20 && !history[prompt_id]; i++) {
+      history = await (await fetch(`${base()}/kaggle/history/${prompt_id}`)).json();
+      await sleep(50);
+    }
+    expect(history[prompt_id]?.outputs?.["9"]?.images?.[0]?.filename).toBe("moss_00001_.png");
+    const view = await fetch(`${base()}/kaggle/view?filename=moss_00001_.png&subfolder=&type=output`);
+    expect(view.status).toBe(200);
+    expect((await view.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    const cleared = await fetch(`${base()}/gateway/v1/kaggle/upstream`, {
+      method: "DELETE", headers: { Authorization: `Bearer ${CONTROL_TOKEN}` },
+    });
+    expect(cleared.status).toBe(200);
+  });
+
   test("POST /prompt -> WS events -> history -> view", async () => {
     const clientId = "test-client-1";
     const wsUrl = `ws://127.0.0.1:${GW_PORT}/ws?clientId=${clientId}`;

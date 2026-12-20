@@ -201,18 +201,20 @@ const server = Bun.serve({
   idleTimeout: 255,
   async fetch(req, server) {
     const url = new URL(req.url);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const rawPath = url.pathname.replace(/\/+$/, "") || "/";
+    const pathProtected = /^\/[A-Za-z0-9_-]{32,128}(?=\/)/.test(rawPath);
+    const path = pathProtected ? rawPath.replace(/^\/[A-Za-z0-9_-]{32,128}/, "") || "/" : rawPath;
 
     if (path === "/ws") {
       const clientId = url.searchParams.get("clientId");
       if (!clientId) return new Response("clientId required", { status: 400 });
       // Basic Auth on the WS handshake, mirroring ngrok's upstream behavior.
-      if (!checkAuth(req)) return unauthorized();
+      if (pathProtected ? req.headers.has("authorization") : !checkAuth(req)) return unauthorized();
       const ok = server.upgrade(req, { data: { clientId } });
       return ok ? undefined : new Response("upgrade failed", { status: 400 });
     }
 
-    if (!checkAuth(req)) return unauthorized();
+    if (pathProtected ? req.headers.has("authorization") : !checkAuth(req)) return unauthorized();
 
     if (req.method === "GET" && path === "/system_stats") {
       return json({

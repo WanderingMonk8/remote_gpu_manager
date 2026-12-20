@@ -54,11 +54,18 @@ export function setup(ctx: SpindleFrontendContext) {
       <div class="rgm-status" data-tone="unknown">Not checked yet.</div>
       <pre class="rgm-out"></pre>
       <h3>Kaggle image-generation test</h3>
-      <p>Start the Kaggle smoke notebook with a GPU and Internet enabled, then paste the HTTPS worker URL it prints. This checks a separate Kaggle worker and leaves the Colab connection unchanged.</p>
+      <p>Link an eligible Colab Pro account once in Kaggle with <strong>File &gt; Link to Colab</strong>. Add your Kaggle notebook slug and API token below, then use the session controls. Kaggle manages its own quota; no Google Cloud client code is needed.</p>
+      <label>Kaggle notebook slug<input class="rgm-kaggle-slug" type="text" spellcheck="false" placeholder="username/notebook-slug" /></label>
+      <label>GPU machine shape<input class="rgm-kaggle-machine" type="text" spellcheck="false" value="GPU_T4_X2" /></label>
+      <label>Kaggle API token<input class="rgm-kaggle-token" type="password" autocomplete="new-password" placeholder="KGAT... (saved encrypted)" /></label>
+      <div class="rgm-actions"><button class="rgm-kaggle-config-save" type="button">Save Kaggle settings</button><button class="rgm-kaggle-session-start rgm-primary" type="button">Start Kaggle session</button><button class="rgm-kaggle-session-stop" type="button">Stop Kaggle session</button><button class="rgm-kaggle-tracking-clear" type="button">Clear stale session state</button></div>
+      <div class="rgm-status rgm-kaggle-session-status" data-tone="unknown" role="status">Kaggle session is not checked.</div>
+      <p class="rgm-kaggle-notebook-link" hidden></p>
+      <p>Session control starts the interactive runtime. The notebook must still run its worker bootstrap cells; then paste the worker URL below.</p>
       <label>Kaggle worker URL<input class="rgm-kaggle-url" type="url" spellcheck="false" placeholder="https://…trycloudflare.com/random-path" /></label>
-      <div class="rgm-actions"><button class="rgm-kaggle-connect rgm-primary" type="button">Connect Kaggle</button></div>
+      <div class="rgm-actions"><button class="rgm-kaggle-connect rgm-primary" type="button">Connect Kaggle</button><button class="rgm-kaggle-forget" type="button">Forget saved URL</button></div>
       <div class="rgm-status rgm-kaggle-status" data-tone="unknown" role="status">Kaggle is not connected.</div>
-      <p>After it connects, create a separate Lumiverse ComfyUI connection named Kaggle, point it at this exact URL, and import the API workflow from the notebook. Keep your existing Colab connection unchanged.</p>
+      <p>Set the Kaggle ComfyUI connection API URL once to <code>http://127.0.0.1:8189/kaggle</code>, then import the API workflow. Each successful check updates this dedicated gateway route automatically; the root Colab route stays unchanged.</p>
       <h3>Colab automation</h3>
       <p class="rgm-workbook-status" role="status">Checking workbook revision...</p>
       <p>Credentials are saved in your encrypted enclave. Starting allocates a Colab runtime; stop it when finished.</p>
@@ -163,6 +170,30 @@ export function setup(ctx: SpindleFrontendContext) {
   const kaggleUrlInput = drawer.root.querySelector(".rgm-kaggle-url") as HTMLInputElement | null;
   const kaggleStatus = drawer.root.querySelector(".rgm-kaggle-status") as HTMLDivElement | null;
   const kaggleConnect = drawer.root.querySelector(".rgm-kaggle-connect") as HTMLButtonElement | null;
+  const kaggleForget = drawer.root.querySelector(".rgm-kaggle-forget") as HTMLButtonElement | null;
+  const kaggleSlug = drawer.root.querySelector(".rgm-kaggle-slug") as HTMLInputElement | null;
+  const kaggleMachine = drawer.root.querySelector(".rgm-kaggle-machine") as HTMLInputElement | null;
+  const kaggleToken = drawer.root.querySelector(".rgm-kaggle-token") as HTMLInputElement | null;
+  const kaggleSessionStatus = drawer.root.querySelector(".rgm-kaggle-session-status") as HTMLDivElement | null;
+  const kaggleNotebookLink = drawer.root.querySelector(".rgm-kaggle-notebook-link") as HTMLParagraphElement | null;
+  drawer.root.querySelector(".rgm-kaggle-config-save")?.addEventListener("click", () => {
+    if (kaggleSessionStatus) { kaggleSessionStatus.dataset.tone = "unknown"; kaggleSessionStatus.textContent = "Saving Kaggle session settings..."; }
+    send("automation_kaggle_session_config_save", { slug: kaggleSlug?.value.trim(), machineShape: kaggleMachine?.value.trim(), token: kaggleToken?.value ?? "" });
+  });
+  drawer.root.querySelector(".rgm-kaggle-session-start")?.addEventListener("click", () => {
+    if (kaggleSessionStatus) { kaggleSessionStatus.dataset.tone = "unknown"; kaggleSessionStatus.textContent = "Requesting an interactive Kaggle GPU session..."; }
+    const slug = kaggleSlug?.value.trim() ?? "";
+    if (/^[A-Za-z0-9_-]{2,50}\/[A-Za-z0-9_-]{2,100}$/.test(slug)) window.open(`https://www.kaggle.com/code/${slug}`, "_blank", "noopener,noreferrer");
+    send("automation_kaggle_session_start");
+  });
+  drawer.root.querySelector(".rgm-kaggle-session-stop")?.addEventListener("click", () => {
+    if (kaggleSessionStatus) { kaggleSessionStatus.dataset.tone = "unknown"; kaggleSessionStatus.textContent = "Requesting Kaggle session cancellation..."; }
+    send("automation_kaggle_session_stop");
+  });
+  drawer.root.querySelector(".rgm-kaggle-tracking-clear")?.addEventListener("click", () => {
+    if (kaggleSessionStatus) { kaggleSessionStatus.dataset.tone = "unknown"; kaggleSessionStatus.textContent = "Clearing saved session tracking..."; }
+    send("automation_kaggle_session_tracking_clear");
+  });
   kaggleConnect?.addEventListener("click", () => {
     const url = kaggleUrlInput?.value.trim() ?? "";
     if (!url) {
@@ -173,6 +204,7 @@ export function setup(ctx: SpindleFrontendContext) {
     kaggleConnect.disabled = true;
     send("automation_kaggle_connect", { url });
   });
+  kaggleForget?.addEventListener("click", () => { send("automation_kaggle_url_forget"); });
   const lastStartupStatus = drawer.root.querySelector(".rgm-last-startup") as HTMLParagraphElement;
   const startupFailureText = (error: string) => {
     const driveHttp = error.match(/^drive_cache_(metadata|download)_http_([45]\d{2})$/);
@@ -596,6 +628,62 @@ export function setup(ctx: SpindleFrontendContext) {
   });
 
   const unsub = ctx.onBackendMessage((payload: any) => {
+    if (payload?.action === "automation_kaggle_url_get") {
+      const url = typeof payload.result?.url === "string" ? payload.result.url : "";
+      if (kaggleUrlInput && url) {
+        kaggleUrlInput.value = url;
+        if (kaggleStatus) { kaggleStatus.dataset.tone = "unknown"; kaggleStatus.textContent = "Checking the saved Kaggle worker URL..."; }
+        kaggleConnect?.click();
+      }
+      return;
+    }
+    if (payload?.action === "automation_kaggle_url_forget") {
+      if (kaggleUrlInput) kaggleUrlInput.value = "";
+      if (kaggleStatus) { kaggleStatus.dataset.tone = "unknown"; kaggleStatus.textContent = "Saved Kaggle URL forgotten."; }
+      return;
+    }
+    if (payload?.action === "automation_kaggle_session_config_get" && payload.type === "automation_result") {
+      if (kaggleSlug && typeof payload.result?.slug === "string") kaggleSlug.value = payload.result.slug;
+      if (kaggleMachine && typeof payload.result?.machineShape === "string") kaggleMachine.value = payload.result.machineShape;
+      if (kaggleSessionStatus) kaggleSessionStatus.textContent = payload.result?.tokenSaved ? (payload.result?.running ? "Kaggle session is marked running." : "Kaggle settings are saved.") : "Save a Kaggle API token and notebook slug to enable session controls.";
+      return;
+    }
+    if (["automation_kaggle_session_config_save", "automation_kaggle_session_start", "automation_kaggle_session_stop", "automation_kaggle_session_tracking_clear"].includes(payload?.action)) {
+      if (payload.type === "automation_result") {
+        if (payload.action === "automation_kaggle_session_config_save") {
+          if (kaggleToken) kaggleToken.value = "";
+          if (kaggleSessionStatus) { kaggleSessionStatus.dataset.tone = "ok"; kaggleSessionStatus.textContent = "Kaggle session settings saved in encrypted storage."; }
+        } else if (payload.action === "automation_kaggle_session_start") {
+          if (kaggleSessionStatus) {
+            kaggleSessionStatus.dataset.tone = "ok";
+            kaggleSessionStatus.textContent = payload.result?.sessionIdKnown ? "Kaggle session startup requested. Run the notebook worker bootstrap after it opens." : "Kaggle session startup requested, but Kaggle did not provide a session ID; automatic stop is unavailable for this session.";
+          }
+          if (kaggleNotebookLink && typeof payload.result?.notebookUrl === "string") {
+            kaggleNotebookLink.hidden = false;
+            kaggleNotebookLink.innerHTML = "<a target=\"_blank\" rel=\"noopener noreferrer\">Open Kaggle notebook</a>";
+            const link = kaggleNotebookLink.querySelector("a"); if (link) link.href = payload.result.notebookUrl;
+          }
+        } else if (payload.action === "automation_kaggle_session_stop" && kaggleSessionStatus) { kaggleSessionStatus.dataset.tone = "ok"; kaggleSessionStatus.textContent = "Kaggle session cancellation requested."; }
+        else if (kaggleSessionStatus) { kaggleSessionStatus.dataset.tone = "unknown"; kaggleSessionStatus.textContent = "Saved session tracking cleared. Use only after stopping the session in Kaggle."; }
+      } else if (kaggleSessionStatus) {
+        const errors: Record<string, string> = {
+          kaggle_token_invalid: "Enter a Kaggle API token beginning with KGAT.",
+          kaggle_slug_invalid: "Enter the notebook slug as username/notebook-slug.",
+          kaggle_machine_shape_invalid: "Enter a Kaggle machine shape, for example GPU_T4_X2.",
+          kaggle_auth_failed: "Kaggle rejected the API token. Generate a current token in Kaggle settings and save it again.",
+          kaggle_session_config_missing: "Save the Kaggle token, notebook slug, and machine shape first.",
+          kaggle_session_already_running: "A Kaggle session is already tracked. Stop it or clear stale tracking after confirming it has stopped.",
+          kaggle_session_id_missing: "Kaggle did not return a cancellable session ID. Stop the session in Kaggle's Active Events panel, then clear stale session state.",
+          kaggle_api_unavailable: "Kaggle's session API could not be reached. Try again shortly.",
+          kaggle_api_request_failed: "Kaggle rejected the session request. Check the notebook slug and GPU availability.",
+          kaggle_api_invalid_response: "Kaggle returned an unexpected session response; no session ID was saved.",
+          kaggle_cancel_failed: "Kaggle did not confirm cancellation. Check Active Events before starting another session.",
+        };
+        kaggleSessionStatus.dataset.tone = "bad";
+        kaggleSessionStatus.textContent = errors[payload.error] ?? "Kaggle session control failed.";
+      }
+      return;
+    }
     if (payload?.action === "automation_kaggle_connect") {
       if (kaggleConnect) kaggleConnect.disabled = false;
       if (payload.type === "automation_result" && payload.result?.workerHealthy === true) {
@@ -1010,6 +1098,8 @@ export function setup(ctx: SpindleFrontendContext) {
   });
 
   send("automation_last_startup_get");
+  send("automation_kaggle_url_get");
+  send("automation_kaggle_session_config_get");
   send("automation_workflow_lora_get");
   send("automation_workflow_shift_get");
   send("automation_lora_history_get");

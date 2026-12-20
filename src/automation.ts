@@ -323,6 +323,26 @@ export class AutomationController {
     return this.call("/gateway/v1/runtime", "GET", s.controlToken);
   }
 
+  async adoptKaggleWorker(user: string, url: string): Promise<{ configured: true }> {
+    if (!user) throw new Error("user_required");
+    const raw = await this.store.get(SECRETS, user);
+    let controlToken = "";
+    try { controlToken = raw ? JSON.parse(raw)?.controlToken : ""; } catch { /* require a fresh valid control token */ }
+    if (typeof controlToken !== "string" || !controlToken.trim()) throw new Error("missing_control_token");
+    await this.call("/gateway/v1/kaggle/upstream", "PUT", controlToken, { url });
+    return { configured: true };
+  }
+
+  async forgetKaggleWorker(user: string): Promise<{ cleared: true }> {
+    if (!user) throw new Error("user_required");
+    const raw = await this.store.get(SECRETS, user);
+    let controlToken = "";
+    try { controlToken = raw ? JSON.parse(raw)?.controlToken : ""; } catch { /* require a fresh valid control token */ }
+    if (typeof controlToken !== "string" || !controlToken.trim()) throw new Error("missing_control_token");
+    await this.call("/gateway/v1/kaggle/upstream", "DELETE", controlToken);
+    return { cleared: true };
+  }
+
   async gpuSpecs(user: string): Promise<any> {
     const s = await this.secrets(user);
     await this.call("/gateway/v1/runtime/credentials", "POST", s.controlToken,

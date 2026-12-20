@@ -6,6 +6,23 @@ const secrets: AutomationSecrets = { controlToken: "control", clientId: "id", cl
   refreshToken: "refresh", tailnetKey: "ts-secret", basicUser: "user", basicPass: "password" };
 
 describe("automation controller", () => {
+  test("adopts and forgets Kaggle through its own authenticated gateway route", async () => {
+    const entries = new Map<string, string>();
+    const calls: Array<{ path: string; method: string; token: string; body: unknown }> = [];
+    const controller = new AutomationController({
+      async get(key, user) { return entries.get(`${user}:${key}`) ?? null; },
+      async put(key, value, user) { entries.set(`${user}:${key}`, value); },
+    }, async (path, method, token, body) => { calls.push({ path, method, token, body }); return {}; });
+    await controller.save("owner", secrets);
+    const url = "https://sample.trycloudflare.com/abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+    await controller.adoptKaggleWorker("owner", url);
+    await controller.forgetKaggleWorker("owner");
+    expect(calls).toEqual([
+      { path: "/gateway/v1/kaggle/upstream", method: "PUT", token: "control", body: { url } },
+      { path: "/gateway/v1/kaggle/upstream", method: "DELETE", token: "control", body: undefined },
+    ]);
+  });
+
   test("restarts only the worker through the authenticated control route", async () => {
     const entries = new Map<string, string>();
     const calls: Array<{ path: string; method: string; token: string; body: any }> = [];

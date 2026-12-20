@@ -388,6 +388,7 @@ var BOOTSTRAP_PYTHON = process.env.GATEWAY_BOOTSTRAP_PYTHON ?? "python3";
 var BOOTSTRAP_SCRIPT = process.env.GATEWAY_BOOTSTRAP_SCRIPT ?? "tools/colab-bootstrap-worker.py";
 var INTENT_FILE = process.env.RUNTIME_INTENT_FILE ?? "";
 var UPSTREAM_STATE_FILE = process.env.GATEWAY_UPSTREAM_STATE_FILE ?? (INTENT_FILE ? `${INTENT_FILE}.upstream.json` : "");
+var KAGGLE_STATE_FILE = process.env.GATEWAY_KAGGLE_STATE_FILE ?? (UPSTREAM_STATE_FILE ? `${UPSTREAM_STATE_FILE}.kaggle.json` : "");
 var COLAB_BASE = (process.env.COLAB_BASE ?? "https://colaboratory.googleapis.com").replace(/\/+$/, "");
 var OAUTH_TOKEN_URL = process.env.OAUTH_TOKEN_URL ?? "https://oauth2.googleapis.com/token";
 var DRIVE_BASE = (process.env.DRIVE_BASE ?? "https://www.googleapis.com/drive/v3").replace(/\/+$/, "");
@@ -407,6 +408,65 @@ if (upstreamUrl.protocol !== "http:" && upstreamUrl.protocol !== "https:") {
 var AUTHORIZATION = BASIC_AUTH.length > 0 ? `Basic ${Buffer.from(BASIC_AUTH, "utf8").toString("base64")}` : null;
 var UPSTREAM_ALLOW = (process.env.GATEWAY_UPSTREAM_ALLOW ?? ".ts.net,.trycloudflare.com").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 var ALLOW_HTTP_UPSTREAM = (process.env.GATEWAY_UPSTREAM_ALLOW_HTTP ?? "") === "1";
+var KAGGLE_UPSTREAM = "";
+function validateKaggleEndpoint(raw) {
+  if (typeof raw !== "string" || raw.length > 512)
+    throw new Error("kaggle_url_invalid");
+  let parsed;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new Error("kaggle_url_invalid");
+  }
+  const host = parsed.hostname.toLowerCase();
+  const allowedHost = UPSTREAM_ALLOW.some((suffix) => host.endsWith(suffix));
+  const allowedProtocol = parsed.protocol === "https:" || ALLOW_HTTP_UPSTREAM && parsed.protocol === "http:";
+  if (!allowedProtocol || !allowedHost || parsed.username || parsed.password || parsed.search || parsed.hash || !/^\/[A-Za-z0-9_-]{32,128}$/.test(parsed.pathname))
+    throw new Error("kaggle_url_invalid");
+  return `${parsed.origin}${parsed.pathname}`;
+}
+async function persistKaggleEndpoint(url) {
+  if (!KAGGLE_STATE_FILE)
+    return;
+  if (!url) {
+    try {
+      await unlink(KAGGLE_STATE_FILE);
+    } catch (error) {
+      if (error.code !== "ENOENT")
+        throw error;
+    }
+    return;
+  }
+  const tempPath = `${KAGGLE_STATE_FILE}.${crypto.randomUUID()}.tmp`;
+  let file;
+  try {
+    file = await open(tempPath, "wx", 384);
+    await file.writeFile(JSON.stringify({ url }));
+    await file.sync();
+    await file.close();
+    file = undefined;
+    await rename(tempPath, KAGGLE_STATE_FILE);
+  } catch (error) {
+    try {
+      await file?.close();
+    } catch {}
+    try {
+      await unlink(tempPath);
+    } catch {}
+    throw error;
+  }
+}
+async function restoreKaggleEndpoint() {
+  if (!KAGGLE_STATE_FILE)
+    return;
+  try {
+    const saved = JSON.parse(await readFile(KAGGLE_STATE_FILE, "utf8"));
+    KAGGLE_UPSTREAM = validateKaggleEndpoint(saved?.url);
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      console.warn("[rgm-gateway] saved Kaggle endpoint is invalid; ignoring it");
+  }
+}
 async function persistUpstreamConfig(url, basicAuth) {
   if (!UPSTREAM_STATE_FILE)
     return;
@@ -482,12 +542,12 @@ var audit = (method, path, status, ms, bytes) => {
   const size = typeof bytes === "number" ? ` bytes=${bytes}` : "";
   console.log(`${new Date().toISOString()} ${method} ${path} -> ${status} ${ms}ms${size}`);
 };
-async function proxyStreamingView(path, init, rule) {
+async function proxyStreamingView(path, init, rule, upstreamBase = GATEWAY_UPSTREAM) {
   const controller = new AbortController;
   const timer = setTimeout(() => controller.abort(), rule.timeoutMs);
   let upstream;
   try {
-    upstream = await fetch(GATEWAY_UPSTREAM + path, {
+    upstream = await fetch(upstreamBase + path, {
       ...init,
       signal: controller.signal,
       redirect: "manual"
@@ -559,9 +619,9 @@ async function proxyStreamingView(path, init, rule) {
   console.log(`[rgm-gateway] /view streaming ${upstream.status} (${declared > 0 ? `${declared} bytes` : "length unknown"})`);
   return new Response(stream, { status: upstream.status, headers });
 }
-function upstreamHeaders(extra = {}) {
+function upstreamHeaders(extra = {}, includeAuthorization = true) {
   const h = { ...extra };
-  if (AUTHORIZATION)
+  if (includeAuthorization && AUTHORIZATION)
     h["Authorization"] = AUTHORIZATION;
   if (SKIP_BROWSER_WARNING)
     h["ngrok-skip-browser-warning"] = "1";
@@ -591,13 +651,13 @@ class HttpError extends Error {
   }
 }
 var errJson = (status, code) => Response.json({ error: code }, { status, headers: { "Content-Type": "application/json" } });
-async function fetchUpstream(path, init, rule) {
+async function fetchUpstream(path, init, rule, upstreamBase = GATEWAY_UPSTREAM) {
   const maxAttempts = init.method === "GET" ? 3 : 1;
   for (let attempt = 1;attempt <= maxAttempts; attempt++) {
     const controller = new AbortController;
     const timer = setTimeout(() => controller.abort(), rule.timeoutMs);
     try {
-      const res = await fetch(GATEWAY_UPSTREAM + path, {
+      const res = await fetch(upstreamBase + path, {
         ...init,
         signal: controller.signal,
         redirect: "manual"
@@ -736,6 +796,40 @@ async function handleControl(req, path) {
       const detail = err instanceof HttpError ? err.detail : undefined;
       return Response.json(detail ? { error: code, detail } : { error: code }, { status });
     }
+  }
+  if (path === "/gateway/v1/kaggle/upstream") {
+    if (req.method === "GET")
+      return Response.json({ configured: Boolean(KAGGLE_UPSTREAM) });
+    if (req.method === "DELETE") {
+      try {
+        await persistKaggleEndpoint("");
+      } catch {
+        return errJson(500, "kaggle_state_write_failed");
+      }
+      KAGGLE_UPSTREAM = "";
+      return Response.json({ cleared: true });
+    }
+    if (req.method !== "PUT")
+      return errJson(405, "method_not_allowed");
+    let body;
+    try {
+      body = JSON.parse(new TextDecoder().decode(await readBounded(req, 4096)));
+    } catch {
+      return errJson(400, "invalid_json");
+    }
+    let endpoint;
+    try {
+      endpoint = validateKaggleEndpoint(body?.url);
+    } catch {
+      return errJson(400, "kaggle_url_invalid");
+    }
+    try {
+      await persistKaggleEndpoint(endpoint);
+    } catch {
+      return errJson(500, "kaggle_state_write_failed");
+    }
+    KAGGLE_UPSTREAM = endpoint;
+    return Response.json({ configured: true });
   }
   if (path === "/gateway/v1/upstream") {
     if (req.method === "GET") {
@@ -1676,6 +1770,7 @@ if (DIAGNOSTICS_FILE) {
   }
 }
 await restoreUpstreamConfig();
+await restoreKaggleEndpoint();
 var server = Bun.serve({
   hostname: "127.0.0.1",
   port: GATEWAY_PORT,
@@ -1693,7 +1788,15 @@ var server = Bun.serve({
         audit(req.method, path, res.status, ms());
         return res;
       }
-      if (WS_PATH.test(path)) {
+      const isKaggle2 = path === "/kaggle" || path.startsWith("/kaggle/");
+      const workerPath = isKaggle2 ? path.slice("/kaggle".length) || "/" : path;
+      const workerBase = isKaggle2 ? KAGGLE_UPSTREAM : GATEWAY_UPSTREAM;
+      if (isKaggle2 && !workerBase) {
+        const res = errJson(503, "kaggle_worker_not_configured");
+        audit(req.method, path, res.status, ms());
+        return res;
+      }
+      if (WS_PATH.test(workerPath)) {
         if (req.method !== "GET" || !req.headers.get("upgrade")?.toLowerCase().includes("websocket")) {
           const res = errJson(405, "ws_upgrade_required");
           audit(req.method, path, res.status, ms());
@@ -1705,17 +1808,17 @@ var server = Bun.serve({
           audit(req.method, path, res.status, ms());
           return res;
         }
-        const upgraded = server.upgrade(req, { data: { upstream: null, clientId } });
+        const upgraded = server.upgrade(req, { data: { upstream: null, clientId, upstreamBase: workerBase, isKaggle: isKaggle2 } });
         audit(req.method, path, upgraded ? 101 : 400, ms());
         return upgraded ? undefined : errJson(400, "ws_upgrade_failed");
       }
-      const rule = matchRoute(req.method, path);
+      const rule = matchRoute(req.method, workerPath);
       if (!rule) {
         const res = errJson(403, "route_not_allowed");
         audit(req.method, path, res.status, ms());
         return res;
       }
-      if (isWorkRoute(req.method, path)) {
+      if (!isKaggle2 && isWorkRoute(req.method, workerPath)) {
         if (stopping)
           return errJson(503, "runtime_stopping");
         if (workerRestarting)
@@ -1728,12 +1831,12 @@ var server = Bun.serve({
       const contentType = req.headers.get("content-type") ?? "application/json";
       const upstreamInit = {
         method: req.method,
-        headers: upstreamHeaders(body ? { "Content-Type": contentType } : {}),
+        headers: upstreamHeaders(body ? { "Content-Type": contentType } : {}, !isKaggle2),
         body
       };
-      if (path === "/view") {
-        const res = await proxyStreamingView(path + url.search, upstreamInit, rule);
-        if (res.ok)
+      if (workerPath === "/view") {
+        const res = await proxyStreamingView(workerPath + url.search, upstreamInit, rule, workerBase);
+        if (!isKaggle2 && res.ok)
           noteWork();
         audit(req.method, path, res.status, ms());
         if (countedWork && res.body) {
@@ -1773,13 +1876,13 @@ var server = Bun.serve({
         }
         return res;
       }
-      if (req.method === "POST" && path === "/prompt") {
+      if (!isKaggle2 && req.method === "POST" && workerPath === "/prompt") {
         jobs.submissionStarted();
         submissionPending = true;
         await diagnosticWrites;
       }
-      const upstream = await fetchUpstream(path + (req.method === "GET" ? url.search : ""), upstreamInit, rule);
-      if (submissionPending) {
+      const upstream = await fetchUpstream(workerPath + (req.method === "GET" ? url.search : ""), upstreamInit, rule, workerBase);
+      if (!isKaggle2 && submissionPending) {
         let data;
         try {
           data = JSON.parse(new TextDecoder().decode(upstream.body));
@@ -1789,13 +1892,13 @@ var server = Bun.serve({
         jobs.submissionFinished(upstream.status, data);
         submissionPending = false;
       }
-      const historyMatch = path.match(/^\/history\/([0-9a-fA-F-]{36})$/);
-      if (historyMatch && upstream.status >= 200 && upstream.status < 300) {
+      const historyMatch = workerPath.match(/^\/history\/([0-9a-fA-F-]{36})$/);
+      if (!isKaggle2 && historyMatch && upstream.status >= 200 && upstream.status < 300) {
         try {
           jobs.history(historyMatch[1], JSON.parse(new TextDecoder().decode(upstream.body)));
         } catch {}
       }
-      if (upstream.status >= 200 && upstream.status < 300 && isWorkRoute(req.method, path)) {
+      if (!isKaggle2 && upstream.status >= 200 && upstream.status < 300 && isWorkRoute(req.method, workerPath)) {
         noteWork();
       }
       if (rule.expectJson && upstream.status >= 200 && upstream.status < 300) {
@@ -1821,7 +1924,7 @@ var server = Bun.serve({
       audit(req.method, path, status, ms());
       return res;
     } finally {
-      if (submissionPending)
+      if (!isKaggle && submissionPending)
         jobs.submissionFinished(null);
       if (countedWork)
         workInFlight--;
@@ -1829,10 +1932,10 @@ var server = Bun.serve({
   },
   websocket: {
     async open(ws) {
-      const { clientId } = ws.data;
-      const upstreamUrlWs = `${GATEWAY_UPSTREAM.replace(/^http/, "ws")}/ws?clientId=${encodeURIComponent(clientId)}`;
+      const { clientId, upstreamBase, isKaggle: isKaggle2 } = ws.data;
+      const upstreamUrlWs = `${upstreamBase.replace(/^http/, "ws")}/ws?clientId=${encodeURIComponent(clientId)}`;
       const upstream = new WebSocket(upstreamUrlWs, {
-        headers: upstreamHeaders()
+        headers: upstreamHeaders({}, !isKaggle2)
       });
       ws.data.upstream = upstream;
       const handshake = setTimeout(() => {
@@ -1857,19 +1960,20 @@ var server = Bun.serve({
         } catch {}
       });
       upstream.addEventListener("message", (event) => {
-        if (jobs.websocket(event.data))
+        if (!isKaggle2 && jobs.websocket(event.data))
           noteWork();
         try {
           const data = event.data;
           const bytes = typeof data === "string" ? new TextEncoder().encode(data).length : data?.byteLength ?? 0;
           const preview = typeof data === "string" ? data.slice(0, 80) : `binary ${bytes}B`;
-          console.log(`[rgm-gateway] upstream ws message clientId=${clientId} bytes=${bytes} preview=${preview}`);
+          console.log(isKaggle2 ? `[rgm-gateway] Kaggle ws message bytes=${bytes}` : `[rgm-gateway] upstream ws message clientId=${clientId} bytes=${bytes} preview=${preview}`);
           ws.send(data);
         } catch {}
       });
     },
     message(ws, message) {
-      noteWork();
+      if (!ws.data.isKaggle)
+        noteWork();
       const upstream = ws.data.upstream;
       if (upstream && upstream.readyState === WebSocket.OPEN) {
         try {
