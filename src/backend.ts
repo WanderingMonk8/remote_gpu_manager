@@ -13,6 +13,7 @@ import { workflowFromInventory, workerLoraOptions } from "./workflow-export";
 import { bundledWorkbook } from "./workbook";
 import { parseCivitaiUrl, parseCivitaiVersion } from "./civitai";
 import { GoogleReconnect } from "./google-reconnect";
+import { probeKaggleWorker } from "./kaggle";
 declare const spindle: import("lumiverse-spindle-types").SpindleAPI;
 
 const DEFAULT_GATEWAY_URL = "http://127.0.0.1:8189";
@@ -100,6 +101,10 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
       if (!userId) throw new Error("user_required");
       let result: unknown;
       switch (payload.type) {
+        case "automation_kaggle_connect": {
+          result = await probeKaggleWorker(payload.url, url => spindle.cors(url, { method: "GET" }));
+          break;
+        }
         case "automation_google_reconnect": {
           const config = await automation.getPickerConfig(userId);
           result = await googleReconnect.begin(userId, config?.clientId ?? "", payload.secret ?? "", payload.origin, spindle.oauth.getCallbackUrl());

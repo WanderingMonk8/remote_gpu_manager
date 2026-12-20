@@ -18,6 +18,7 @@ dist/
 *.ipynb.bak*
 !Unified_MOSS_Anima_Colab_Studio_Tailscale.ipynb
 !Unified_MOSS_Anima_Colab_Studio_Tailscale_Final.ipynb
+!experiments/kaggle-comfyui-smoke.ipynb
 # Colab eligibility probe secrets/results (never commit, at any path)
 **/client_secret.json
 docs/colab-eligibility-result.json
@@ -45,3 +46,6 @@ tools/.tailnet-state/
 
 # Local editor workspace shortcut
 remote_GPU_manager.code-workspace
+
+# Local device backups (never commit)
+.local-backups/

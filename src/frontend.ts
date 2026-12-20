@@ -53,6 +53,12 @@ export function setup(ctx: SpindleFrontendContext) {
       </div>
       <div class="rgm-status" data-tone="unknown">Not checked yet.</div>
       <pre class="rgm-out"></pre>
+      <h3>Kaggle image-generation test</h3>
+      <p>Start the Kaggle smoke notebook with a GPU and Internet enabled, then paste the HTTPS worker URL it prints. This checks a separate Kaggle worker and leaves the Colab connection unchanged.</p>
+      <label>Kaggle worker URL<input class="rgm-kaggle-url" type="url" spellcheck="false" placeholder="https://…trycloudflare.com/random-path" /></label>
+      <div class="rgm-actions"><button class="rgm-kaggle-connect rgm-primary" type="button">Connect Kaggle</button></div>
+      <div class="rgm-status rgm-kaggle-status" data-tone="unknown" role="status">Kaggle is not connected.</div>
+      <p>After it connects, create a separate Lumiverse ComfyUI connection named Kaggle, point it at this exact URL, and import the API workflow from the notebook. Keep your existing Colab connection unchanged.</p>
       <h3>Colab automation</h3>
       <p class="rgm-workbook-status" role="status">Checking workbook revision...</p>
       <p>Credentials are saved in your encrypted enclave. Starting allocates a Colab runtime; stop it when finished.</p>
@@ -154,6 +160,19 @@ export function setup(ctx: SpindleFrontendContext) {
   const statusBox = drawer.root.querySelector(".rgm-status") as HTMLDivElement | null;
   const urlInput = drawer.root.querySelector(".rgm-gw-url") as HTMLInputElement | null;
   const automationStatus = drawer.root.querySelector(".rgm-automation-status") as HTMLDivElement | null;
+  const kaggleUrlInput = drawer.root.querySelector(".rgm-kaggle-url") as HTMLInputElement | null;
+  const kaggleStatus = drawer.root.querySelector(".rgm-kaggle-status") as HTMLDivElement | null;
+  const kaggleConnect = drawer.root.querySelector(".rgm-kaggle-connect") as HTMLButtonElement | null;
+  kaggleConnect?.addEventListener("click", () => {
+    const url = kaggleUrlInput?.value.trim() ?? "";
+    if (!url) {
+      if (kaggleStatus) { kaggleStatus.dataset.tone = "bad"; kaggleStatus.textContent = "Paste the worker URL printed by the Kaggle smoke notebook."; }
+      return;
+    }
+    if (kaggleStatus) { kaggleStatus.dataset.tone = "unknown"; kaggleStatus.textContent = "Checking Kaggle ComfyUI…"; }
+    kaggleConnect.disabled = true;
+    send("automation_kaggle_connect", { url });
+  });
   const lastStartupStatus = drawer.root.querySelector(".rgm-last-startup") as HTMLParagraphElement;
   const startupFailureText = (error: string) => {
     const driveHttp = error.match(/^drive_cache_(metadata|download)_http_([45]\d{2})$/);
@@ -577,6 +596,21 @@ export function setup(ctx: SpindleFrontendContext) {
   });
 
   const unsub = ctx.onBackendMessage((payload: any) => {
+    if (payload?.action === "automation_kaggle_connect") {
+      if (kaggleConnect) kaggleConnect.disabled = false;
+      if (payload.type === "automation_result" && payload.result?.workerHealthy === true) {
+        if (kaggleStatus) { kaggleStatus.dataset.tone = "ok"; kaggleStatus.textContent = "Kaggle ComfyUI is reachable (HTTP 200). Create a separate Kaggle connection in Lumiverse and use the URL above."; }
+      } else {
+        const errors: Record<string, string> = {
+          kaggle_url_invalid: "Use the complete HTTPS worker URL printed by the Kaggle smoke notebook.",
+          kaggle_worker_unreachable: "Kaggle ComfyUI could not be reached. Keep the notebook running and check its worker URL.",
+          kaggle_worker_invalid_response: "The Kaggle URL responded, but it did not return ComfyUI system status.",
+        };
+        const message = errors[payload.error] ?? "Could not connect to Kaggle ComfyUI.";
+        if (kaggleStatus) { kaggleStatus.dataset.tone = "bad"; kaggleStatus.textContent = message; }
+      }
+      return;
+    }
     const queued = saves.get(payload?.action);
     if (queued?.active && (payload.type === "automation_result" || payload.type === "automation_error")) {
       queued.active = false;
