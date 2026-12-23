@@ -28,6 +28,7 @@ const IDLE = "automation-idle-preference-v1";
 const CIVITAI_SELECTION = "automation-civitai-selection-v1";
 const CIVITAI_HISTORY = "automation-civitai-history-v1";
 const CIVITAI_TOKEN = "automation-civitai-token-v1";
+const HF_TOKEN = "automation-hf-token-v1";
 const WORKBOOK_SETTINGS = "automation-workbook-settings-v1";
 const WORKFLOW_LORA = "automation-workflow-lora-v1";
 const WORKFLOW_SHIFT = "automation-workflow-shift-v1";
@@ -151,6 +152,28 @@ export class AutomationController {
   async civitaiToken(user: string): Promise<string> {
     if (!user) throw new Error("user_required");
     return (await this.store.get(CIVITAI_TOKEN, user)) ?? "";
+  }
+
+  async saveHfToken(user: string, token: unknown): Promise<void> {
+    if (!user) throw new Error("user_required");
+    if (typeof token !== "string" || token.length > 1024 || /[^\x21-\x7e]/.test(token)) throw new Error("hf_token_invalid");
+    if (token) await this.store.put(HF_TOKEN, token, user);
+  }
+
+  async removeHfToken(user: string): Promise<void> {
+    if (!user) throw new Error("user_required");
+    if (this.store.delete) await this.store.delete(HF_TOKEN, user);
+    else await this.store.put(HF_TOKEN, "", user);
+  }
+
+  async hfTokenStatus(user: string): Promise<{ saved: boolean }> {
+    if (!user) throw new Error("user_required");
+    return { saved: Boolean(await this.store.get(HF_TOKEN, user)) };
+  }
+
+  async hfToken(user: string): Promise<string> {
+    if (!user) throw new Error("user_required");
+    return (await this.store.get(HF_TOKEN, user)) ?? "";
   }
 
   async saveWorkflowLora(user: string, input: unknown): Promise<void> {
@@ -353,6 +376,8 @@ export class AutomationController {
     const needsCivitai = loraUrls.some(url => { try { const host = new URL(url).hostname.toLowerCase(); return ["civitai.com", "www.civitai.com", "civitai.red", "www.civitai.red"].includes(host); } catch { return false; } });
     const loraToken = needsCivitai ? await this.civitaiToken(user) : "";
     if (loraToken && existing.lora_downloads !== 1) throw new Error("gateway_lora_update_required");
+    const hfToken = await this.hfToken(user);
+    if (hfToken && existing.hf_token !== 1) throw new Error("gateway_hf_token_update_required");
     const workbook = await bundledWorkbook(workbookSettings);
     await this.call("/gateway/v1/runtime/workbook-check", "POST", s.controlToken, { workbook });
     await this.call("/gateway/v1/runtime/credentials", "POST", s.controlToken,
@@ -363,7 +388,7 @@ export class AutomationController {
     await this.store.put(LORA_PENDING, JSON.stringify(loraUrls), user);
     await this.call("/gateway/v1/runtime/bootstrap", "POST", s.controlToken,
       { allocate: choice ? { accelerator: choice.accelerator, shape: choice.shape, confirm_non_default: choice.confirmNonDefault } : {},
-        ts_authkey: s.tailnetKey, basic_user: s.basicUser, basic_pass: s.basicPass, state, drive_files: filesToRestore, workbook, ...(loraToken ? { lora_civitai_token: loraToken } : {}), ...(custom ? { civitai: { ...custom, token: await this.civitaiToken(user) } } : {}) });
+        ts_authkey: s.tailnetKey, basic_user: s.basicUser, basic_pass: s.basicPass, state, drive_files: filesToRestore, workbook, ...(loraToken ? { lora_civitai_token: loraToken } : {}), ...(hfToken ? { hf_token: hfToken } : {}), ...(custom ? { civitai: { ...custom, token: await this.civitaiToken(user) } } : {}) });
   }
 
   async lastStartup(user: string): Promise<{ error: string; at: string } | null> {

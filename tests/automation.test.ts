@@ -48,6 +48,34 @@ describe("automation controller", () => {
     expect(loraCell).toContain("https://example.invalid/second.safetensors");
     expect(loraCell).toContain("LORA_URLS.replace('\\n', ',').split(',')");
   });
+  test("passes a saved Hugging Face token privately and fences old gateways", async () => {
+    const entries = new Map<string, string>();
+    const store = { async get(key: string, user: string) { return entries.get(`${user}:${key}`) ?? null; }, async put(key: string, value: string, user: string) { entries.set(`${user}:${key}`, value); } };
+    const requests: Array<{ path: string; method: string; body: any }> = [];
+    let hfCapability = 0;
+    const call = async (path: string, method: string, _token: string, body?: any) => {
+      requests.push({ path, method, body });
+      return path.endsWith("/bootstrap") && method === "GET"
+        ? { status: "idle", workbook_transfer: 1, bootstrap_allocation: 1, model_cache: 4, lora_downloads: 1, hf_token: hfCapability }
+        : {};
+    };
+    const c = new AutomationController(store, call);
+    await c.save("owner", secrets);
+    expect((await c.hfTokenStatus("owner")).saved).toBe(false);
+    await c.saveHfToken("owner", "hf-private-placeholder");
+    expect((await c.hfTokenStatus("owner")).saved).toBe(true);
+    expect((await c.hfTokenStatus("other")).saved).toBe(false);
+    await expect(c.saveHfToken("owner", "bad token")).rejects.toThrow("hf_token_invalid");
+    await expect(c.start("owner")).rejects.toThrow("gateway_hf_token_update_required");
+    expect(requests.some(item => item.path.endsWith("/bootstrap") && item.method === "POST")).toBe(false);
+    hfCapability = 1;
+    await c.start("owner");
+    const body = requests.find(item => item.path.endsWith("/bootstrap") && item.method === "POST")!.body;
+    expect(body.hf_token).toBe("hf-private-placeholder");
+    expect(body.workbook.content).not.toContain("hf-private-placeholder");
+    await c.removeHfToken("owner");
+    expect((await c.hfTokenStatus("owner")).saved).toBe(false);
+  });
   test("persists optional workflow shift separately per user across reinstalls", async () => {
     const values = new Map<string, string>();
     const store = { async get(k: string, u: string) { return values.get(`${u}:${k}`) ?? null; }, async put(k: string, v: string, u: string) { values.set(`${u}:${k}`, v); } };

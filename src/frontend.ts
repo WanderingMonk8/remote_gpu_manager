@@ -101,6 +101,12 @@ export function setup(ctx: SpindleFrontendContext) {
         <div class="rgm-actions"><button class="rgm-civitai-token-remove" type="button">Remove token</button></div>
         <p class="rgm-civitai-token-status" role="status">Checking saved token...</p>
           </details>
+          <details><summary>Hugging Face token</summary>
+        <p>The token is optional and saved privately. It is injected as <code>HF_TOKEN</code> for faster Hugging Face model and LoRA downloads. Leave the field blank to keep the saved token.</p>
+        <label>Hugging Face token<input class="rgm-hf-token" type="password" autocomplete="off" /></label>
+        <div class="rgm-actions"><button class="rgm-hf-token-remove" type="button">Remove token</button></div>
+        <p class="rgm-hf-token-status" role="status">Checking saved token...</p>
+          </details>
         <div class="rgm-civitai-settings" hidden>
           <p>Paste a Civitai model or version URL. Only Anima and MOSS SafeTensors checkpoints are supported. Selections are saved automatically for the next start. Optionally select an existing Drive copy to avoid downloading the checkpoint on each fresh runtime. Civitai SHA-256 is checked when available; otherwise only Drive integrity and the filename can be verified.</p>
           <label>Saved checkpoints<select class="rgm-civitai-history"><option value="">No saved checkpoints</option></select></label>
@@ -447,6 +453,20 @@ export function setup(ctx: SpindleFrontendContext) {
     if (entry) { entry.pending = null; if (entry.timer) clearTimeout(entry.timer); }
     if (entry?.active) removeTokenAfterSave = true; else send("automation_civitai_token_remove");
   });
+  const hfToken = drawer.root.querySelector(".rgm-hf-token") as HTMLInputElement;
+  const hfTokenStatus = drawer.root.querySelector(".rgm-hf-token-status") as HTMLParagraphElement;
+  const saveHfToken = () => { if (hfToken.value.trim()) { const token = hfToken.value; hfTokenStatus.textContent = "Saving token..."; queueSave("automation_hf_token_save", () => ({ token })); } };
+  let hfTokenTimer: ReturnType<typeof setTimeout> | null = null;
+  hfToken.addEventListener("input", () => { if (hfTokenTimer) clearTimeout(hfTokenTimer); hfTokenTimer = setTimeout(saveHfToken, AUTOSAVE_DELAY_MS); });
+  hfToken.addEventListener("change", () => { if (hfTokenTimer) clearTimeout(hfTokenTimer); saveHfToken(); });
+  let removeHfTokenAfterSave = false;
+  drawer.root.querySelector(".rgm-hf-token-remove")?.addEventListener("click", () => {
+    if (hfTokenTimer) clearTimeout(hfTokenTimer);
+    hfToken.value = "";
+    const entry = saves.get("automation_hf_token_save");
+    if (entry) { entry.pending = null; if (entry.timer) clearTimeout(entry.timer); }
+    if (entry?.active) removeHfTokenAfterSave = true; else send("automation_hf_token_remove");
+  });
   const civitaiCacheStatus = drawer.root.querySelector(".rgm-civitai-cache-status") as HTMLParagraphElement;
   drawer.root.querySelector(".rgm-civitai-cache-picker")?.addEventListener("click", async () => {
     try {
@@ -753,6 +773,14 @@ export function setup(ctx: SpindleFrontendContext) {
       } else if (payload.type === "automation_error") civitaiTokenStatus.textContent = "Could not update the Civitai token.";
       return;
     }
+    if (payload?.action === "automation_hf_token_save" && removeHfTokenAfterSave) { removeHfTokenAfterSave = false; send("automation_hf_token_remove"); }
+    if (["automation_hf_token_save", "automation_hf_token_remove", "automation_hf_token_status"].includes(payload?.action)) {
+      if (payload.type === "automation_result") {
+        if (payload.action === "automation_hf_token_remove") hfToken.value = "";
+        hfTokenStatus.textContent = payload.result?.saved ? "A Hugging Face token is saved." : "No Hugging Face token is saved.";
+      } else if (payload.type === "automation_error") hfTokenStatus.textContent = "Could not update the Hugging Face token.";
+      return;
+    }
     if (payload?.action === "automation_workbook_settings_get") {
       if (payload.type === "automation_result") { if (!settingsDirty) showWorkbookSettings(payload.result.settings); settingsRoot.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-workbook-setting]").forEach(input => { input.disabled = false; }); renderCacheFiles(); settingsStatus.textContent = "Saved settings loaded."; }
       else if (payload.type === "automation_error") settingsStatus.textContent = "Could not load saved settings; reopen the panel to retry.";
@@ -886,6 +914,7 @@ export function setup(ctx: SpindleFrontendContext) {
         gateway_model_cache_update_required: "The gateway must be updated before starting this model. No runtime was allocated.",
         gateway_workbook_update_required: "The gateway must support extension-supplied workbooks before Colab can start. No runtime was allocated.",
         gateway_lora_update_required: "The gateway must be updated before the saved Civitai token can be used for LoRA downloads. No runtime was allocated.",
+        gateway_hf_token_update_required: "The gateway must be updated before the saved Hugging Face token can be sent to Colab. No runtime was allocated.",
         worker_busy: "Wait for all image generations to finish before restarting the worker.",
         worker_restart_in_progress: "A worker restart is already in progress.",
         jupyter_unavailable: "The notebook control connection is unavailable. Check runtime status and try again when Jupyter is connected.",
@@ -981,6 +1010,7 @@ export function setup(ctx: SpindleFrontendContext) {
   send("automation_lora_history_get");
   send("automation_civitai_selection_get");
   send("automation_civitai_token_status");
+  send("automation_hf_token_status");
   send("automation_picker_config_get");
   send("automation_gpu_choice_get");
   send("automation_drive_status");
@@ -993,6 +1023,7 @@ export function setup(ctx: SpindleFrontendContext) {
     if (pollTimer) clearTimeout(pollTimer);
     if (settingsTimer) clearTimeout(settingsTimer);
     if (tokenTimer) clearTimeout(tokenTimer);
+    if (hfTokenTimer) clearTimeout(hfTokenTimer);
     if (secretsTimer) clearTimeout(secretsTimer);
     for (const entry of saves.values()) if (entry.timer) clearTimeout(entry.timer);
     unsub();

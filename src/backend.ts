@@ -153,6 +153,12 @@ spindle.onFrontendMessage(async (payload: any, userId?: string) => {
           await automation.removeCivitaiToken(userId); result = await automation.civitaiTokenStatus(userId); break;
         case "automation_civitai_token_status":
           result = await automation.civitaiTokenStatus(userId); break;
+        case "automation_hf_token_save":
+          await automation.saveHfToken(userId, payload.token); result = await automation.hfTokenStatus(userId); break;
+        case "automation_hf_token_remove":
+          await automation.removeHfToken(userId); result = await automation.hfTokenStatus(userId); break;
+        case "automation_hf_token_status":
+          result = await automation.hfTokenStatus(userId); break;
         case "automation_credentials_status":
           result = await automation.credentialsStatus(userId);
           break;

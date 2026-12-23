@@ -397,6 +397,8 @@ var SPEC_SHAPE = process.env.RUNTIME_SHAPE ?? "STANDARD";
 var CREATE_TIMEOUT_MS = Number(process.env.RUNTIME_CREATE_TIMEOUT_MS ?? 300000);
 var IDLE_CHECK_MS = Math.max(1000, Number(process.env.RUNTIME_IDLE_CHECK_MS ?? 30000));
 var MONITOR_CHECK_MS = Math.max(1e4, Number(process.env.RUNTIME_MONITOR_CHECK_MS ?? 60000));
+var DNS_READY_TIMEOUT_MS = Math.max(0, Number(process.env.GATEWAY_DNS_READY_TIMEOUT_MS ?? 60000));
+var DNS_READY_INTERVAL_MS = Math.max(100, Number(process.env.GATEWAY_DNS_READY_INTERVAL_MS ?? 2000));
 var idleMinutes = Number(process.env.RUNTIME_IDLE_MINUTES ?? 10);
 if (!Number.isFinite(idleMinutes) || idleMinutes < 0)
   idleMinutes = 10;
@@ -1368,10 +1370,10 @@ async function bootstrapRuntime(req) {
   } catch {
     return errJson(400, "invalid_json");
   }
-  const { ts_authkey, basic_user, basic_pass, state, drive_files, workbook, civitai, lora_civitai_token } = body ?? {};
+  const { ts_authkey, basic_user, basic_pass, state, drive_files, workbook, civitai, lora_civitai_token, hf_token } = body ?? {};
   if (!await validateWorkbook(workbook))
     return errJson(400, "workbook_invalid");
-  if (typeof ts_authkey !== "string" || typeof basic_user !== "string" || !/^[^:\s]+$/.test(basic_user) || typeof basic_pass !== "string" || !basic_pass || !state || typeof state !== "object" || Array.isArray(state) || lora_civitai_token !== undefined && (typeof lora_civitai_token !== "string" || lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(lora_civitai_token)) || Object.values(state).some((v) => typeof v !== "string")) {
+  if (typeof ts_authkey !== "string" || typeof basic_user !== "string" || !/^[^:\s]+$/.test(basic_user) || typeof basic_pass !== "string" || !basic_pass || !state || typeof state !== "object" || Array.isArray(state) || lora_civitai_token !== undefined && (typeof lora_civitai_token !== "string" || lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(lora_civitai_token)) || hf_token !== undefined && (typeof hf_token !== "string" || hf_token.length > 1024 || /[^\x21-\x7e]/.test(hf_token)) || Object.values(state).some((v) => typeof v !== "string")) {
     return errJson(400, "bootstrap_input_invalid");
   }
   provisioning = true;
@@ -1386,7 +1388,7 @@ async function bootstrapRuntime(req) {
     const result = await runBootstrap([BOOTSTRAP_PYTHON, BOOTSTRAP_SCRIPT], {
       runtime: { name: owned.name, connectionInfo: { url: connection.url, token: connection.token } },
       workbook,
-      credentials: { TS_AUTHKEY: ts_authkey, BASIC_AUTH_USER: basic_user, BASIC_AUTH_PASS: basic_pass, ...lora_civitai_token ? { CIVITAI_TOKEN: lora_civitai_token } : {} },
+      credentials: { TS_AUTHKEY: ts_authkey, BASIC_AUTH_USER: basic_user, BASIC_AUTH_PASS: basic_pass, ...lora_civitai_token ? { CIVITAI_TOKEN: lora_civitai_token } : {}, ...hf_token ? { HF_TOKEN: hf_token } : {} },
       state,
       ...civitai ? { civitai } : {},
       ...Array.isArray(drive_files) && drive_files.length ? { drive: { token: await ensureAccessToken(), files: drive_files } } : {}
@@ -1410,8 +1412,28 @@ async function bootstrapRuntime(req) {
     try {
       const rule = ROUTES.find((r) => r.method === "GET" && r.pattern.test("/system_stats"));
       if (rule) {
-        const health = await fetchUpstream("/system_stats", { method: "GET", headers: upstreamHeaders() }, rule);
-        workerHealthy = health.status >= 200 && health.status < 300;
+        const deadline = Date.now() + DNS_READY_TIMEOUT_MS;
+        let waitedForDns = false;
+        while (true) {
+          try {
+            const health = await fetchUpstream("/system_stats", { method: "GET", headers: upstreamHeaders() }, rule);
+            workerHealthy = health.status >= 200 && health.status < 300;
+            if (waitedForDns && workerHealthy)
+              console.log("[rgm-gateway] worker DNS resolved");
+            break;
+          } catch (err) {
+            const remaining = deadline - Date.now();
+            if (err instanceof HttpError && err.code === "upstream_dns_unresolved" && remaining > 0) {
+              if (!waitedForDns) {
+                waitedForDns = true;
+                console.log("[rgm-gateway] waiting for worker DNS resolution...");
+              }
+              await new Promise((r) => setTimeout(r, Math.min(DNS_READY_INTERVAL_MS, remaining)));
+              continue;
+            }
+            throw err;
+          }
+        }
       }
     } catch {}
     noteWork();
@@ -1431,7 +1453,7 @@ async function bootstrapControl(req) {
     return errJson(403, "bootstrap_disabled");
   const headers = { "Cache-Control": "no-store" };
   if (req.method === "GET") {
-    return Response.json({ ...bootstrapJob ?? { status: "idle" }, workbook_transfer: 1, model_cache: 4, bootstrap_allocation: 1, lora_downloads: 1 }, { headers });
+    return Response.json({ ...bootstrapJob ?? { status: "idle" }, workbook_transfer: 1, model_cache: 4, bootstrap_allocation: 1, lora_downloads: 1, hf_token: 1 }, { headers });
   }
   if (req.method === "DELETE") {
     if (bootstrapJob?.status === "running")
@@ -1458,7 +1480,7 @@ async function bootstrapControl(req) {
     bootstrapJob = null;
     return errJson(400, "invalid_json");
   }
-  if (payload?.allocate !== undefined && (!await validateWorkbook(payload.workbook) || typeof payload.ts_authkey !== "string" || !payload.ts_authkey || typeof payload.basic_user !== "string" || !/^[^:\s]+$/.test(payload.basic_user) || typeof payload.basic_pass !== "string" || !payload.basic_pass || payload.lora_civitai_token !== undefined && (typeof payload.lora_civitai_token !== "string" || payload.lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(payload.lora_civitai_token)) || !payload.state || typeof payload.state !== "object" || Array.isArray(payload.state) || Object.values(payload.state).some((value) => typeof value !== "string"))) {
+  if (payload?.allocate !== undefined && (!await validateWorkbook(payload.workbook) || typeof payload.ts_authkey !== "string" || !payload.ts_authkey || typeof payload.basic_user !== "string" || !/^[^:\s]+$/.test(payload.basic_user) || typeof payload.basic_pass !== "string" || !payload.basic_pass || payload.lora_civitai_token !== undefined && (typeof payload.lora_civitai_token !== "string" || payload.lora_civitai_token.length > 1024 || /[^\x21-\x7e]/.test(payload.lora_civitai_token)) || payload.hf_token !== undefined && (typeof payload.hf_token !== "string" || payload.hf_token.length > 1024 || /[^\x21-\x7e]/.test(payload.hf_token)) || !payload.state || typeof payload.state !== "object" || Array.isArray(payload.state) || Object.values(payload.state).some((value) => typeof value !== "string"))) {
     bootstrapJob = null;
     return errJson(400, "bootstrap_input_invalid");
   }

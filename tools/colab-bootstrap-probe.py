@@ -92,7 +92,7 @@ if 'images' in globals():
 print('RGM_IMAGES:' + json.dumps(_out))
 """
 
-ENV_KEYS = ("TS_AUTHKEY", "BASIC_AUTH_USER", "BASIC_AUTH_PASS", "CIVITAI_TOKEN")
+ENV_KEYS = ("TS_AUTHKEY", "BASIC_AUTH_USER", "BASIC_AUTH_PASS", "CIVITAI_TOKEN", "HF_TOKEN")
 
 
 def user_env(name):

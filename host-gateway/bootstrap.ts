@@ -1,7 +1,7 @@
 /** Private stdio interface to the Colab bootstrap worker. Never log its payload. */
 export interface BootstrapRequest {
   runtime: { name: string; connectionInfo: { url: string; token: string } };
-  credentials: { TS_AUTHKEY: string; BASIC_AUTH_USER: string; BASIC_AUTH_PASS: string; CIVITAI_TOKEN?: string };
+  credentials: { TS_AUTHKEY: string; BASIC_AUTH_USER: string; BASIC_AUTH_PASS: string; CIVITAI_TOKEN?: string; HF_TOKEN?: string };
   state: Record<string, string>;
   drive?: { token: string; files: Array<{ id: string; name: string }> };
   workbook: { content: string; sha256: string };
