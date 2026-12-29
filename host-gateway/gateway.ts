@@ -23,7 +23,10 @@ import { upstreamErrorCode } from "./upstream-error";
 
 import { timingSafeEqual } from "node:crypto";
 import { appendFile, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
 import { BootstrapError, runBootstrap } from "./bootstrap";
+import { resolveHostViaDoh } from "./doh-resolve";
 import { JupyterConnection } from "./jupyter-connection";
 import { JobTracker } from "./job-tracker";
 
@@ -77,8 +80,8 @@ const SPEC_SHAPE = process.env.RUNTIME_SHAPE ?? "STANDARD";
 const CREATE_TIMEOUT_MS = Number(process.env.RUNTIME_CREATE_TIMEOUT_MS ?? 300_000);
 const IDLE_CHECK_MS = Math.max(1_000, Number(process.env.RUNTIME_IDLE_CHECK_MS ?? 30_000));
 const MONITOR_CHECK_MS = Math.max(10_000, Number(process.env.RUNTIME_MONITOR_CHECK_MS ?? 60_000));
-const DNS_READY_TIMEOUT_MS = Math.max(0, Number(process.env.GATEWAY_DNS_READY_TIMEOUT_MS ?? 60_000));
-const DNS_READY_INTERVAL_MS = Math.max(100, Number(process.env.GATEWAY_DNS_READY_INTERVAL_MS ?? 2_000));
+const DNS_READY_TIMEOUT_MS = Math.max(0, Number(process.env.GATEWAY_DNS_READY_TIMEOUT_MS ?? 300_000));
+const DNS_READY_INTERVAL_MS = Math.max(100, Number(process.env.GATEWAY_DNS_READY_INTERVAL_MS ?? 5_000));
 
 // PRD R-06 default: 10 min after last real work; 0 disables. The dashboard
 // offers 5/10/15/30; PUT accepts those, plus sub-minute values for tests.
@@ -205,6 +208,91 @@ const audit = (method: string, path: string, status: number, ms: number, bytes?:
  * "Lumiverse never received the image" from "Lumiverse received it and dropped
  * it afterwards".
  */
+async function fetchViaResolvedIp(
+  urlStr: string,
+  ip: string,
+  init: RequestInit,
+  signal: AbortSignal,
+): Promise<Response> {
+  const target = new URL(urlStr);
+  const headers: Record<string, string> = {};
+  if (init.headers) {
+    new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+  }
+  headers.host = target.host;
+
+  let bodyBuf: Buffer | undefined;
+  if (init.body !== undefined && init.body !== null) {
+    if (typeof init.body === "string") bodyBuf = Buffer.from(init.body, "utf8");
+    else if (init.body instanceof Uint8Array) bodyBuf = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+    else if (init.body instanceof ArrayBuffer) bodyBuf = Buffer.from(init.body);
+    else throw new TypeError("Unsupported request body type for DoH fallback");
+    if (!headers["content-length"]) headers["content-length"] = String(bodyBuf.byteLength);
+  }
+
+  return new Promise<Response>((resolve, reject) => {
+    const req = httpsRequest({
+      hostname: ip,
+      port: target.port ? Number(target.port) : 443,
+      path: `${target.pathname}${target.search}`,
+      method: init.method ?? "GET",
+      headers,
+      servername: target.hostname,
+      rejectUnauthorized: true,
+    }, (res) => {
+      const respHeaders = new Headers();
+      for (const [key, val] of Object.entries(res.headers)) {
+        if (val === undefined) continue;
+        if (Array.isArray(val)) val.forEach((v) => respHeaders.append(key, v));
+        else respHeaders.set(key, val);
+      }
+      const status = res.statusCode ?? 502;
+      const body = status === 204 || status === 304 ? null : (Readable.toWeb(res) as unknown as ReadableStream);
+      resolve(new Response(body, { status, headers: respHeaders }));
+    });
+
+    const onAbort = () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      req.destroy(err);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.on("error", (err) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+    req.on("close", () => signal.removeEventListener("abort", onAbort));
+    if (bodyBuf) req.write(bodyBuf);
+    req.end();
+  });
+}
+
+let loggedDohFallback = false;
+async function upstreamFetch(
+  path: string,
+  init: RequestInit,
+  signal: AbortSignal,
+): Promise<Response> {
+  const urlStr = GATEWAY_UPSTREAM + path;
+  try {
+    return await fetch(urlStr, { ...init, signal, redirect: "manual" });
+  } catch (err) {
+    if (upstreamErrorCode(err) !== "upstream_dns_unresolved" || !urlStr.startsWith("https://")) throw err;
+    const host = new URL(urlStr).hostname;
+    const ip = await resolveHostViaDoh(host);
+    if (!ip) throw err;
+    if (!loggedDohFallback) {
+      loggedDohFallback = true;
+      console.log("[rgm-gateway] upstream DNS resolved via DoH fallback");
+    }
+    return fetchViaResolvedIp(urlStr, ip, init, signal);
+  }
+}
+
 async function proxyStreamingView(
   path: string,
   init: RequestInit,
@@ -215,11 +303,7 @@ async function proxyStreamingView(
 
   let upstream: Response;
   try {
-    upstream = await fetch(GATEWAY_UPSTREAM + path, {
-      ...init,
-      signal: controller.signal,
-      redirect: "manual",
-    });
+    upstream = await upstreamFetch(path, init, controller.signal);
   } catch (err) {
     clearTimeout(timer);
     const e = err as Error & { cause?: { code?: string; message?: string } };
@@ -329,20 +413,17 @@ async function fetchUpstream(
   path: string,
   init: RequestInit,
   rule: RouteRule,
+  attemptsOverride?: number,
 ): Promise<{ status: number; contentType: string; body: Uint8Array }> {
   // Idempotent GETs are retried on connection reset (ngrok edge RSTs datacenter
   // bursts; HF Space egress has proven flaky). POST /prompt is never retried —
   // a blind resubmission could duplicate an inference job.
-  const maxAttempts = init.method === "GET" ? 3 : 1;
+  const maxAttempts = attemptsOverride ?? (init.method === "GET" ? 3 : 1);
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), rule.timeoutMs);
     try {
-      const res = await fetch(GATEWAY_UPSTREAM + path, {
-        ...init,
-        signal: controller.signal,
-        redirect: "manual",
-      });
+      const res = await upstreamFetch(path, init, controller.signal);
       const buf = new Uint8Array(await res.arrayBuffer());
       if (buf.byteLength > rule.maxBytes) {
         throw new HttpError(502, "upstream_response_too_large");
@@ -440,7 +521,7 @@ async function handleControl(req: Request, path: string): Promise<Response> {
       let observedWorkerStop = false;
       while (Date.now() < deadline) {
         try {
-          const health = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+          const health = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, AbortSignal.timeout(3000));
           if (health.ok && observedWorkerStop) {
             noteWork();
             recordDiagnostic("worker_restart_confirmed");
@@ -529,10 +610,7 @@ async function handleControl(req: Request, path: string): Promise<Response> {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10_000);
-      const res = await fetch(GATEWAY_UPSTREAM + "/system_stats", {
-        headers: upstreamHeaders(),
-        signal: controller.signal,
-      });
+      const res = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, controller.signal);
       clearTimeout(timer);
       return Response.json({
         gateway: { version: VERSION, uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000) },
@@ -937,7 +1015,7 @@ async function statusRuntime(): Promise<Response> {
   let worker = "not_checked";
   if (owned?.url) {
     try {
-      const response = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+      const response = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, AbortSignal.timeout(3000));
       worker = response.ok ? "reachable" : "unreachable";
     } catch { worker = "unreachable"; }
   }
@@ -1138,7 +1216,7 @@ async function bootstrapRuntime(req: Request): Promise<Response> {
         let waitedForDns = false;
         while (true) {
           try {
-            const health = await fetchUpstream("/system_stats", { method: "GET", headers: upstreamHeaders() }, rule);
+            const health = await fetchUpstream("/system_stats", { method: "GET", headers: upstreamHeaders() }, rule, 1);
             workerHealthy = health.status >= 200 && health.status < 300;
             if (waitedForDns && workerHealthy) console.log("[rgm-gateway] worker DNS resolved");
             break;
@@ -1369,7 +1447,7 @@ if (LIFECYCLE_ENABLED) setInterval(() => {
       if (response.status === 404) observation = "provider_runtime_missing";
       else if (response.status === 200) {
         try {
-          const health = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+          const health = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, AbortSignal.timeout(3000));
           observation = health.ok ? "worker_reachable" : "worker_unreachable";
         } catch { observation = "worker_unreachable"; }
       }

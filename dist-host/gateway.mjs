@@ -11,6 +11,8 @@ function upstreamErrorCode(error) {
 // host-gateway/gateway.ts
 import { timingSafeEqual } from "crypto";
 import { appendFile, open, readFile, rename, stat, unlink } from "fs/promises";
+import { request as httpsRequest } from "https";
+import { Readable } from "stream";
 
 // host-gateway/bootstrap.ts
 var SAFE_BOOTSTRAP_ERRORS = new Set([
@@ -96,6 +98,69 @@ async function runBootstrap(command, request, timeoutMs = 30 * 60000) {
     clearTimeout(timeout);
     proc.kill();
   }
+}
+
+// host-gateway/doh-resolve.ts
+import { isIP } from "net";
+var DEFAULT_PROVIDERS = [
+  "https://cloudflare-dns.com/dns-query",
+  "https://dns.google/resolve"
+];
+var cache = new Map;
+function isUsableIpv4(ip) {
+  if (isIP(ip) !== 4)
+    return false;
+  if (ip === "0.0.0.0" || ip.startsWith("127."))
+    return false;
+  return true;
+}
+async function resolveHostViaDoh(hostname, options) {
+  const host = hostname.trim().toLowerCase();
+  if (!host || !/^[a-z0-9.-]+$/.test(host) || isIP(host) !== 0)
+    return null;
+  const now = Date.now();
+  const cached = cache.get(host);
+  if (cached && cached.expiresAt > now)
+    return cached.ip;
+  const timeoutMs = Math.max(500, options?.timeoutMs ?? 4000);
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const providers = options?.providers ?? DEFAULT_PROVIDERS;
+  const outcomes = [];
+  for (const base of providers) {
+    const controller = new AbortController;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const url = `${base}?name=${encodeURIComponent(host)}&type=A`;
+      const res = await fetchImpl(url, {
+        headers: { Accept: "application/dns-json" },
+        signal: controller.signal
+      });
+      if (!res.ok) {
+        outcomes.push(`http_${res.status}`);
+        continue;
+      }
+      const body = await res.json();
+      if (body?.Status !== 0 || !Array.isArray(body.Answer)) {
+        outcomes.push(`dns_status_${typeof body?.Status === "number" ? body.Status : "invalid"}`);
+        continue;
+      }
+      for (const ans of body.Answer) {
+        if (ans?.type === 1 && typeof ans.data === "string" && isUsableIpv4(ans.data)) {
+          const ttlSec = typeof ans.TTL === "number" && Number.isFinite(ans.TTL) ? ans.TTL : 60;
+          const clampedMs = Math.min(300, Math.max(15, ttlSec)) * 1000;
+          cache.set(host, { ip: ans.data, expiresAt: Date.now() + clampedMs });
+          return ans.data;
+        }
+      }
+      outcomes.push("no_usable_a_record");
+    } catch {
+      outcomes.push("network_error");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  console.warn(`[rgm-gateway] DoH lookup failed (${outcomes.join(",")})`);
+  return null;
 }
 
 // host-gateway/jupyter-connection.ts
@@ -397,8 +462,8 @@ var SPEC_SHAPE = process.env.RUNTIME_SHAPE ?? "STANDARD";
 var CREATE_TIMEOUT_MS = Number(process.env.RUNTIME_CREATE_TIMEOUT_MS ?? 300000);
 var IDLE_CHECK_MS = Math.max(1000, Number(process.env.RUNTIME_IDLE_CHECK_MS ?? 30000));
 var MONITOR_CHECK_MS = Math.max(1e4, Number(process.env.RUNTIME_MONITOR_CHECK_MS ?? 60000));
-var DNS_READY_TIMEOUT_MS = Math.max(0, Number(process.env.GATEWAY_DNS_READY_TIMEOUT_MS ?? 60000));
-var DNS_READY_INTERVAL_MS = Math.max(100, Number(process.env.GATEWAY_DNS_READY_INTERVAL_MS ?? 2000));
+var DNS_READY_TIMEOUT_MS = Math.max(0, Number(process.env.GATEWAY_DNS_READY_TIMEOUT_MS ?? 300000));
+var DNS_READY_INTERVAL_MS = Math.max(100, Number(process.env.GATEWAY_DNS_READY_INTERVAL_MS ?? 5000));
 var idleMinutes = Number(process.env.RUNTIME_IDLE_MINUTES ?? 10);
 if (!Number.isFinite(idleMinutes) || idleMinutes < 0)
   idleMinutes = 10;
@@ -484,16 +549,96 @@ var audit = (method, path, status, ms, bytes) => {
   const size = typeof bytes === "number" ? ` bytes=${bytes}` : "";
   console.log(`${new Date().toISOString()} ${method} ${path} -> ${status} ${ms}ms${size}`);
 };
+async function fetchViaResolvedIp(urlStr, ip, init, signal) {
+  const target = new URL(urlStr);
+  const headers = {};
+  if (init.headers) {
+    new Headers(init.headers).forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
+  headers.host = target.host;
+  let bodyBuf;
+  if (init.body !== undefined && init.body !== null) {
+    if (typeof init.body === "string")
+      bodyBuf = Buffer.from(init.body, "utf8");
+    else if (init.body instanceof Uint8Array)
+      bodyBuf = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+    else if (init.body instanceof ArrayBuffer)
+      bodyBuf = Buffer.from(init.body);
+    else
+      throw new TypeError("Unsupported request body type for DoH fallback");
+    if (!headers["content-length"])
+      headers["content-length"] = String(bodyBuf.byteLength);
+  }
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest({
+      hostname: ip,
+      port: target.port ? Number(target.port) : 443,
+      path: `${target.pathname}${target.search}`,
+      method: init.method ?? "GET",
+      headers,
+      servername: target.hostname,
+      rejectUnauthorized: true
+    }, (res) => {
+      const respHeaders = new Headers;
+      for (const [key, val] of Object.entries(res.headers)) {
+        if (val === undefined)
+          continue;
+        if (Array.isArray(val))
+          val.forEach((v) => respHeaders.append(key, v));
+        else
+          respHeaders.set(key, val);
+      }
+      const status = res.statusCode ?? 502;
+      const body = status === 204 || status === 304 ? null : Readable.toWeb(res);
+      resolve(new Response(body, { status, headers: respHeaders }));
+    });
+    const onAbort = () => {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      req.destroy(err);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.on("error", (err) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+    req.on("close", () => signal.removeEventListener("abort", onAbort));
+    if (bodyBuf)
+      req.write(bodyBuf);
+    req.end();
+  });
+}
+var loggedDohFallback = false;
+async function upstreamFetch(path, init, signal) {
+  const urlStr = GATEWAY_UPSTREAM + path;
+  try {
+    return await fetch(urlStr, { ...init, signal, redirect: "manual" });
+  } catch (err) {
+    if (upstreamErrorCode(err) !== "upstream_dns_unresolved" || !urlStr.startsWith("https://"))
+      throw err;
+    const host = new URL(urlStr).hostname;
+    const ip = await resolveHostViaDoh(host);
+    if (!ip)
+      throw err;
+    if (!loggedDohFallback) {
+      loggedDohFallback = true;
+      console.log("[rgm-gateway] upstream DNS resolved via DoH fallback");
+    }
+    return fetchViaResolvedIp(urlStr, ip, init, signal);
+  }
+}
 async function proxyStreamingView(path, init, rule) {
   const controller = new AbortController;
   const timer = setTimeout(() => controller.abort(), rule.timeoutMs);
   let upstream;
   try {
-    upstream = await fetch(GATEWAY_UPSTREAM + path, {
-      ...init,
-      signal: controller.signal,
-      redirect: "manual"
-    });
+    upstream = await upstreamFetch(path, init, controller.signal);
   } catch (err) {
     clearTimeout(timer);
     const e = err;
@@ -593,17 +738,13 @@ class HttpError extends Error {
   }
 }
 var errJson = (status, code) => Response.json({ error: code }, { status, headers: { "Content-Type": "application/json" } });
-async function fetchUpstream(path, init, rule) {
-  const maxAttempts = init.method === "GET" ? 3 : 1;
+async function fetchUpstream(path, init, rule, attemptsOverride) {
+  const maxAttempts = attemptsOverride ?? (init.method === "GET" ? 3 : 1);
   for (let attempt = 1;attempt <= maxAttempts; attempt++) {
     const controller = new AbortController;
     const timer = setTimeout(() => controller.abort(), rule.timeoutMs);
     try {
-      const res = await fetch(GATEWAY_UPSTREAM + path, {
-        ...init,
-        signal: controller.signal,
-        redirect: "manual"
-      });
+      const res = await upstreamFetch(path, init, controller.signal);
       const buf = new Uint8Array(await res.arrayBuffer());
       if (buf.byteLength > rule.maxBytes) {
         throw new HttpError(502, "upstream_response_too_large");
@@ -702,7 +843,7 @@ async function handleControl(req, path) {
       let observedWorkerStop = false;
       while (Date.now() < deadline) {
         try {
-          const health = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+          const health = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, AbortSignal.timeout(3000));
           if (health.ok && observedWorkerStop) {
             noteWork();
             recordDiagnostic("worker_restart_confirmed");
@@ -791,10 +932,7 @@ async function handleControl(req, path) {
     try {
       const controller = new AbortController;
       const timer = setTimeout(() => controller.abort(), 1e4);
-      const res = await fetch(GATEWAY_UPSTREAM + "/system_stats", {
-        headers: upstreamHeaders(),
-        signal: controller.signal
-      });
+      const res = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, controller.signal);
       clearTimeout(timer);
       return Response.json({
         gateway: { version: VERSION, uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000) },
@@ -1195,7 +1333,7 @@ async function statusRuntime() {
   let worker = "not_checked";
   if (owned?.url) {
     try {
-      const response = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+      const response = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, AbortSignal.timeout(3000));
       worker = response.ok ? "reachable" : "unreachable";
     } catch {
       worker = "unreachable";
@@ -1416,7 +1554,7 @@ async function bootstrapRuntime(req) {
         let waitedForDns = false;
         while (true) {
           try {
-            const health = await fetchUpstream("/system_stats", { method: "GET", headers: upstreamHeaders() }, rule);
+            const health = await fetchUpstream("/system_stats", { method: "GET", headers: upstreamHeaders() }, rule, 1);
             workerHealthy = health.status >= 200 && health.status < 300;
             if (waitedForDns && workerHealthy)
               console.log("[rgm-gateway] worker DNS resolved");
@@ -1656,7 +1794,7 @@ if (LIFECYCLE_ENABLED)
           observation = "provider_runtime_missing";
         else if (response.status === 200) {
           try {
-            const health = await fetch(`${GATEWAY_UPSTREAM}/system_stats`, { headers: upstreamHeaders(), signal: AbortSignal.timeout(3000) });
+            const health = await upstreamFetch("/system_stats", { headers: upstreamHeaders() }, AbortSignal.timeout(3000));
             observation = health.ok ? "worker_reachable" : "worker_unreachable";
           } catch {
             observation = "worker_unreachable";
