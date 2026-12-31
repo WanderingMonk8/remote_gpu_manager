@@ -26,6 +26,7 @@ export function setup(ctx: SpindleFrontendContext) {
     .rgm-status[data-tone="unknown"] { color: var(--lumiverse-text-muted); }
     .rgm-out { margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 11px; color: var(--lumiverse-text-muted); }
     .rgm-panel label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: 12px; }
+    .rgm-panel [hidden] { display: none !important; }
     .rgm-panel select { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 7px; }
     .rgm-panel button { white-space: normal; overflow-wrap: anywhere; }
     .rgm-cache-files { overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
@@ -602,12 +603,14 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
     return data;
   };
-  const resolveComfyConnection = async (): Promise<string | null> => {
-    const data = await apiJson("/api/v1/image-gen-connections");
-    const list: any[] = Array.isArray(data) ? data : (data?.connections ?? data?.data ?? data?.items ?? []);
-    const comfy = list.filter(c => typeof c?.id === "string" && typeof c?.provider === "string" && /comfy/i.test(c.provider));
+  const resolveComfyConnection = async (showErrors = true): Promise<string | null> => {
+    const data = await apiJson("/api/v1/image-gen-connections?limit=100");
+    const list: any[] = Array.isArray(data) ? data : (data?.items ?? data?.connections ?? data?.data ?? []);
+    const comfy = list.filter(c => typeof c?.id === "string" && typeof c?.provider === "string" && (c.provider === "comfyui" || c.provider === "swarmui"));
     if (!comfy.length) {
-      workflowDownloadStatus.textContent = "No ComfyUI connection found in Lumiverse. Create one first.";
+      lumiverseConnSelect.innerHTML = "";
+      lumiverseConnRow.hidden = true;
+      if (showErrors) workflowDownloadStatus.textContent = "No ComfyUI connection found in Lumiverse. Create one first.";
       return null;
     }
     if (lumiverseConnSelect.options.length !== comfy.length || comfy.some((c, i) => lumiverseConnSelect.options[i]?.value !== c.id)) {
@@ -621,7 +624,7 @@ export function setup(ctx: SpindleFrontendContext) {
       }
       if (prev && comfy.some(c => c.id === prev)) lumiverseConnSelect.value = prev;
     }
-    lumiverseConnRow.hidden = comfy.length <= 1;
+    lumiverseConnRow.hidden = false;
     return lumiverseConnSelect.value || comfy[0].id;
   };
   const requestWorkflowDownload = async (imageToImage: boolean, mode: "download" | "load" = "download") => {
@@ -1112,6 +1115,7 @@ export function setup(ctx: SpindleFrontendContext) {
   send("automation_idle_get");
   send("automation_workbook_info");
   send("automation_workbook_settings_get");
+  void resolveComfyConnection(false).catch(() => { lumiverseConnRow.hidden = true; });
 
   return () => {
     if (pollTimer) clearTimeout(pollTimer);
