@@ -157,14 +157,6 @@ export function workflowMappings(workflow: Record<string, any>, imageToImage = f
   add("7", "cfg", "cfg");
   add("7", "sampler_name", "sampler_name");
   add("7", "scheduler", "scheduler");
-  for (let slot = 0; slot < WORKFLOW_LORA_SLOTS; slot++) {
-    const id = String(100 + slot);
-    if (workflow[id]?.class_type === "LoraLoader") {
-      add(id, "lora_name", "lora_name");
-      add(id, "strength_model", "lora_strength_model");
-      add(id, "strength_clip", "lora_strength_clip");
-    }
-  }
   return mappings;
 }
 

@@ -146,8 +146,7 @@ describe("worker workflow export", () => {
     expect(txtMappings).toContainEqual({ nodeId: "6", fieldName: "width", mappedAs: "width" });
     expect(txtMappings).toContainEqual({ nodeId: "6", fieldName: "height", mappedAs: "height" });
     expect(txtMappings).toContainEqual({ nodeId: "7", fieldName: "seed", mappedAs: "seed" });
-    expect(txtMappings).toContainEqual({ nodeId: "100", fieldName: "lora_name", mappedAs: "lora_name" });
-    expect(txtMappings).toContainEqual({ nodeId: "119", fieldName: "strength_clip", mappedAs: "lora_strength_clip" });
+    expect(txtMappings.some(m => m.nodeId === "100" || m.nodeId === "119")).toBe(false);
     expect(txtMappings.some(m => m.nodeId === "900")).toBe(false);
     expect(txtMappings.some(m => m.mappedAs === "init_image")).toBe(false);
     expect(workflowDisplayName(txt, false)).toBe("moss_image_sft_int8_convrot (txt2img)");

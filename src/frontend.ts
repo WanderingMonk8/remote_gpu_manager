@@ -784,6 +784,13 @@ export function setup(ctx: SpindleFrontendContext) {
                 method: "PUT",
                 body: JSON.stringify({ mappings }),
               });
+              const existingLib = await apiJson(`${base}/workflows`);
+              const oldEntries: any[] = Array.isArray(existingLib?.workflows) ? existingLib.workflows : [];
+              for (const entry of oldEntries) {
+                if (typeof entry?.id === "string" && entry.id) {
+                  await apiJson(`${base}/workflows/${encodeURIComponent(entry.id)}`, { method: "DELETE" });
+                }
+              }
               await apiJson(`${base}/workflows`, {
                 method: "POST",
                 body: JSON.stringify({ name: wfName }),
