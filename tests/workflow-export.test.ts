@@ -140,7 +140,7 @@ describe("worker workflow export", () => {
 
     const txt = workflowFromInventory(data, lora, null, undefined, false);
     const txtMappings = workflowMappings(txt, false);
-    expect(txtMappings).toContainEqual({ nodeId: "1", fieldName: "unet_name", mappedAs: "unet" });
+    expect(txtMappings.some(m => m.nodeId === "1")).toBe(false);
     expect(txtMappings).toContainEqual({ nodeId: "4", fieldName: "text", mappedAs: "positive_prompt" });
     expect(txtMappings).toContainEqual({ nodeId: "5", fieldName: "text", mappedAs: "negative_prompt" });
     expect(txtMappings).toContainEqual({ nodeId: "6", fieldName: "width", mappedAs: "width" });

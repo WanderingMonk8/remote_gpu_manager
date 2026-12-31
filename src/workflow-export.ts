@@ -141,7 +141,6 @@ export function workflowMappings(workflow: Record<string, any>, imageToImage = f
       mappings.push({ nodeId, fieldName, mappedAs });
     }
   };
-  add("1", "unet_name", "unet");
   add("4", "text", "positive_prompt");
   add("5", "text", "negative_prompt");
   if (imageToImage) {
