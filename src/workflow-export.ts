@@ -1,4 +1,4 @@
-﻿/** Construct an importable API workflow only when the worker inventory is unambiguous. */
+/** Construct an importable API workflow only when the worker inventory is unambiguous. */
 export type WorkflowLora = { name: string; weight: number };
 export type SeedVR2Settings = { enabled: boolean; model: string; scale: number };
 const SEEDVR2_MODELS = ["seedvr2_3b_int8_convrot.safetensors", "seedvr2_3b_fp8_e4m3fn.safetensors", "seedvr2_3b_fp16.safetensors", "seedvr2_3b_nvfp4.safetensors"];
@@ -124,4 +124,53 @@ export function workflowFromInventory(info: Record<string, any>, lora: WorkflowL
     graph["9"].inputs.images = ["208", 0];
   }
   return graph;
+}
+
+export type WorkflowFieldMapping = {
+  nodeId: string;
+  fieldName: string;
+  mappedAs: string;
+  autoDetected?: boolean;
+};
+
+/** Build exact Lumiverse field mappings for a workflow created by workflowFromInventory. */
+export function workflowMappings(workflow: Record<string, any>, imageToImage = false): WorkflowFieldMapping[] {
+  const mappings: WorkflowFieldMapping[] = [];
+  const add = (nodeId: string, fieldName: string, mappedAs: string) => {
+    if (workflow[nodeId]?.inputs && Object.hasOwn(workflow[nodeId].inputs, fieldName)) {
+      mappings.push({ nodeId, fieldName, mappedAs });
+    }
+  };
+  add("1", "unet_name", "unet");
+  add("4", "text", "positive_prompt");
+  add("5", "text", "negative_prompt");
+  if (imageToImage) {
+    add("10", "image", "init_image");
+    add("11", "width", "width");
+    add("11", "height", "height");
+    add("7", "denoise", "denoise");
+  } else {
+    add("6", "width", "width");
+    add("6", "height", "height");
+  }
+  add("7", "seed", "seed");
+  add("7", "steps", "steps");
+  add("7", "cfg", "cfg");
+  add("7", "sampler_name", "sampler_name");
+  add("7", "scheduler", "scheduler");
+  for (let slot = 0; slot < WORKFLOW_LORA_SLOTS; slot++) {
+    const id = String(100 + slot);
+    if (workflow[id]?.class_type === "LoraLoader") {
+      add(id, "lora_name", "lora_name");
+      add(id, "strength_model", "lora_strength_model");
+      add(id, "strength_clip", "lora_strength_clip");
+    }
+  }
+  return mappings;
+}
+
+export function workflowDisplayName(workflow: Record<string, any>, imageToImage = false): string {
+  const raw = typeof workflow?.["1"]?.inputs?.unet_name === "string" ? workflow["1"].inputs.unet_name : "worker-model";
+  const base = raw.replace(/\.safetensors$/i, "").slice(0, 80);
+  return `${base} (${imageToImage ? "img2img" : "txt2img"})`;
 }

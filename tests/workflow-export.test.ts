@@ -1,5 +1,5 @@
-﻿import { describe, expect, test } from "bun:test";
-import { WORKFLOW_LORA_PLACEHOLDER, workerLoraOptions, workflowFromInventory } from "../src/workflow-export";
+import { describe, expect, test } from "bun:test";
+import { WORKFLOW_LORA_PLACEHOLDER, workerLoraOptions, workflowDisplayName, workflowFromInventory, workflowMappings } from "../src/workflow-export";
 
 const inventory = (models: string[], encoder: string[], vae: string[]) => ({
   UNETLoader: { input: { required: { unet_name: [models] } } },
@@ -131,5 +131,34 @@ describe("worker workflow export", () => {
     expect(() => workflowFromInventory(data, undefined, null, { enabled: true, model: "seedvr2_3b_int8_convrot.safetensors", scale: 5 })).toThrow("workflow_seedvr2_invalid");
     delete data.SeedVR2Conditioning;
     expect(() => workflowFromInventory(data, undefined, null, { enabled: true, model: "seedvr2_3b_int8_convrot.safetensors", scale: 2 })).toThrow("workflow_seedvr2_nodes_missing");
+  });
+  test("builds deterministic Lumiverse mappings for txt2img and img2img without mapping the starter LoRA", () => {
+    const data: Record<string, any> = inventory(["moss_image_sft_int8_convrot.safetensors"], ["qwen3.5_9b_w4a8_gptq.safetensors"], ["flux2-vae_small.safetensors"]);
+    data.LoraLoaderModelOnly = { input: { required: { lora_name: [["moss/starter.safetensors", WORKFLOW_LORA_PLACEHOLDER]] } } };
+    for (const node of ["LoadImage", "ImageScale", "VAEEncode"]) data[node] = {};
+    const lora = { name: "moss/starter.safetensors", weight: 1 };
+
+    const txt = workflowFromInventory(data, lora, null, undefined, false);
+    const txtMappings = workflowMappings(txt, false);
+    expect(txtMappings).toContainEqual({ nodeId: "1", fieldName: "unet_name", mappedAs: "unet" });
+    expect(txtMappings).toContainEqual({ nodeId: "4", fieldName: "text", mappedAs: "positive_prompt" });
+    expect(txtMappings).toContainEqual({ nodeId: "5", fieldName: "text", mappedAs: "negative_prompt" });
+    expect(txtMappings).toContainEqual({ nodeId: "6", fieldName: "width", mappedAs: "width" });
+    expect(txtMappings).toContainEqual({ nodeId: "6", fieldName: "height", mappedAs: "height" });
+    expect(txtMappings).toContainEqual({ nodeId: "7", fieldName: "seed", mappedAs: "seed" });
+    expect(txtMappings).toContainEqual({ nodeId: "100", fieldName: "lora_name", mappedAs: "lora_name" });
+    expect(txtMappings).toContainEqual({ nodeId: "119", fieldName: "strength_clip", mappedAs: "lora_strength_clip" });
+    expect(txtMappings.some(m => m.nodeId === "900")).toBe(false);
+    expect(txtMappings.some(m => m.mappedAs === "init_image")).toBe(false);
+    expect(workflowDisplayName(txt, false)).toBe("moss_image_sft_int8_convrot (txt2img)");
+
+    const img = workflowFromInventory(data, lora, null, undefined, true);
+    const imgMappings = workflowMappings(img, true);
+    expect(imgMappings).toContainEqual({ nodeId: "10", fieldName: "image", mappedAs: "init_image" });
+    expect(imgMappings).toContainEqual({ nodeId: "11", fieldName: "width", mappedAs: "width" });
+    expect(imgMappings).toContainEqual({ nodeId: "11", fieldName: "height", mappedAs: "height" });
+    expect(imgMappings).toContainEqual({ nodeId: "7", fieldName: "denoise", mappedAs: "denoise" });
+    expect(imgMappings.some(m => m.nodeId === "6")).toBe(false);
+    expect(workflowDisplayName(img, true)).toBe("moss_image_sft_int8_convrot (img2img)");
   });
 });

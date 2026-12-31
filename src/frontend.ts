@@ -147,7 +147,14 @@ export function setup(ctx: SpindleFrontendContext) {
         <button class="rgm-workflow-download" type="button">Download text-to-image workflow</button>
         <button class="rgm-workflow-img2img-download" type="button">Download image-to-image workflow</button>
       </div>
-      <p class="rgm-workflow-download-status" role="status">The image-to-image workflow exposes the initial/reference image and resizes it to the selected dimensions.</p>
+      <div class="rgm-actions">
+        <button class="rgm-workflow-load" type="button">Load txt2img into Lumiverse</button>
+        <button class="rgm-workflow-img2img-load" type="button">Load img2img into Lumiverse</button>
+      </div>
+      <label class="rgm-lumiverse-conn-row" hidden>Target ComfyUI connection
+        <select class="rgm-lumiverse-conn"></select>
+      </label>
+      <p class="rgm-workflow-download-status" role="status">Requires a running worker. Load buttons import the workflow, apply field mappings, and save it to the ComfyUI connection library.</p>
       <label>Idle shutdown
         <select class="rgm-idle"><option value="0">Disabled</option><option value="5">5 minutes</option><option value="10" selected>10 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option></select>
       </label>
@@ -580,14 +587,66 @@ export function setup(ctx: SpindleFrontendContext) {
   });
   drawer.root.querySelector(".rgm-runtime-status")?.addEventListener("click", () => { send("automation_status"); });
   const workflowDownloadStatus = drawer.root.querySelector(".rgm-workflow-download-status") as HTMLParagraphElement;
-  const requestWorkflowDownload = (imageToImage: boolean) => {
+  const lumiverseConnRow = drawer.root.querySelector(".rgm-lumiverse-conn-row") as HTMLLabelElement;
+  const lumiverseConnSelect = drawer.root.querySelector(".rgm-lumiverse-conn") as HTMLSelectElement;
+  let pendingLoadConnectionId = "";
+  const apiJson = async (url: string, init: RequestInit = {}) => {
+    const res = await fetch(url, {
+      credentials: "include",
+      ...init,
+      headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...(init.headers ?? {}) },
+    });
+    const text = await res.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    return data;
+  };
+  const resolveComfyConnection = async (): Promise<string | null> => {
+    const data = await apiJson("/api/v1/image-gen-connections");
+    const list: any[] = Array.isArray(data) ? data : (data?.connections ?? data?.data ?? data?.items ?? []);
+    const comfy = list.filter(c => typeof c?.id === "string" && typeof c?.provider === "string" && /comfy/i.test(c.provider));
+    if (!comfy.length) {
+      workflowDownloadStatus.textContent = "No ComfyUI connection found in Lumiverse. Create one first.";
+      return null;
+    }
+    if (lumiverseConnSelect.options.length !== comfy.length || comfy.some((c, i) => lumiverseConnSelect.options[i]?.value !== c.id)) {
+      const prev = lumiverseConnSelect.value;
+      lumiverseConnSelect.innerHTML = "";
+      for (const c of comfy) {
+        const opt = document.createElement("option");
+        opt.value = c.id;
+        opt.textContent = typeof c.name === "string" && c.name.trim() ? c.name : c.id;
+        lumiverseConnSelect.appendChild(opt);
+      }
+      if (prev && comfy.some(c => c.id === prev)) lumiverseConnSelect.value = prev;
+    }
+    lumiverseConnRow.hidden = comfy.length <= 1;
+    return lumiverseConnSelect.value || comfy[0].id;
+  };
+  const requestWorkflowDownload = async (imageToImage: boolean, mode: "download" | "load" = "download") => {
     if (!workflowLoraSaved) { workflowDownloadStatus.textContent = "Wait for the LoRA setting to save or correct its value."; return; }
     if (!workflowShiftSaved) { workflowDownloadStatus.textContent = "Wait for the shift setting to save or correct its value."; return; }
-    workflowDownloadStatus.textContent = imageToImage ? "Preparing an image-to-image workflow..." : "Preparing a text-to-image workflow...";
-    send("automation_workflow_download", { imageToImage });
+    if (mode === "load") {
+      workflowDownloadStatus.textContent = "Checking Lumiverse ComfyUI connections...";
+      try {
+        const connId = await resolveComfyConnection();
+        if (!connId) return;
+        pendingLoadConnectionId = connId;
+      } catch (err) {
+        workflowDownloadStatus.textContent = `Could not reach Lumiverse connections API (${err instanceof Error ? err.message : "unknown error"}).`;
+        return;
+      }
+    }
+    workflowDownloadStatus.textContent = imageToImage
+      ? (mode === "load" ? "Preparing and loading image-to-image workflow..." : "Preparing an image-to-image workflow...")
+      : (mode === "load" ? "Preparing and loading text-to-image workflow..." : "Preparing a text-to-image workflow...");
+    send("automation_workflow_download", { imageToImage, mode });
   };
-  drawer.root.querySelector(".rgm-workflow-download")?.addEventListener("click", () => requestWorkflowDownload(false));
-  drawer.root.querySelector(".rgm-workflow-img2img-download")?.addEventListener("click", () => requestWorkflowDownload(true));
+  drawer.root.querySelector(".rgm-workflow-download")?.addEventListener("click", () => { void requestWorkflowDownload(false, "download"); });
+  drawer.root.querySelector(".rgm-workflow-img2img-download")?.addEventListener("click", () => { void requestWorkflowDownload(true, "download"); });
+  drawer.root.querySelector(".rgm-workflow-load")?.addEventListener("click", () => { void requestWorkflowDownload(false, "load"); });
+  drawer.root.querySelector(".rgm-workflow-img2img-load")?.addEventListener("click", () => { void requestWorkflowDownload(true, "load"); });
   urlInput?.addEventListener("change", () => {
     if (urlInput.value.trim()) ctx.sendToBackend({ type: "set_gateway_url", url: urlInput.value.trim() });
   });
@@ -700,6 +759,41 @@ export function setup(ctx: SpindleFrontendContext) {
     }
     if (payload?.action === "automation_workflow_download") {
       if (payload.type === "automation_result" && payload.result?.workflow) {
+        if (payload.result.mode === "load") {
+          const connId = pendingLoadConnectionId;
+          pendingLoadConnectionId = "";
+          if (!connId) {
+            workflowDownloadStatus.textContent = "No target ComfyUI connection selected.";
+            return;
+          }
+          const base = `/api/v1/image-gen-connections/${encodeURIComponent(connId)}/comfyui`;
+          const wfName = typeof payload.result.name === "string" && payload.result.name.trim()
+            ? payload.result.name.trim()
+            : (payload.result.imageToImage ? "worker-img2img" : "worker-txt2img");
+          const mappings = Array.isArray(payload.result.mappings) ? payload.result.mappings : [];
+          void (async () => {
+            try {
+              const imported = await apiJson(`${base}/workflow/import`, {
+                method: "POST",
+                body: JSON.stringify({ workflow: payload.result.workflow }),
+              });
+              await apiJson(`${base}/workflow/mappings`, {
+                method: "PUT",
+                body: JSON.stringify({ mappings }),
+              });
+              await apiJson(`${base}/workflows`, {
+                method: "POST",
+                body: JSON.stringify({ name: wfName }),
+              });
+              const unknown: string[] = Array.isArray(imported?.config?.unknown_nodes) ? imported.config.unknown_nodes : [];
+              const warn = unknown.length ? ` Warning: unsupported nodes on worker: ${unknown.join(", ")}.` : "";
+              workflowDownloadStatus.textContent = `Loaded "${wfName}" into Lumiverse with ${mappings.length} mapped fields.${warn}`;
+            } catch (err) {
+              workflowDownloadStatus.textContent = `Failed to load workflow into Lumiverse: ${err instanceof Error ? err.message : "unknown error"}`;
+            }
+          })();
+          return;
+        }
         const blob = new Blob([JSON.stringify(payload.result.workflow, null, 2)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a"); link.href = url; link.download = payload.result.imageToImage ? "worker-workflow-img2img-api.json" : "worker-workflow-api.json"; link.click();
